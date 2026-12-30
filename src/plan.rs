@@ -52,7 +52,7 @@ impl<T: Float> Plan<T> {
         }
         let kernel = match strategy {
             Strategy::CooleyTukey(radices) => {
-                Kernel::CooleyTukey(CooleyTukey::with_radices(n, dir, radices.clone())?)
+                Kernel::CooleyTukey(CooleyTukey::with_radices(n, dir, radices)?)
             }
             Strategy::Rader => {
                 let is_odd_prime = factorize(n)? == [n] && n > 2;

@@ -8,6 +8,14 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 
+[dev-dependencies]
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+rustfft = "6"
+
+[[bench]]
+name = "c2c"
+harness = false
+
 # Production suppression allowlist (see rust-hardening skill). `#[expect(.., reason = ..)]`
 # at the narrowest scope, only for:
 #   arithmetic_side_effects : f32/f64 float math (integer math must use checked_*)

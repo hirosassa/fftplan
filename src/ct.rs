@@ -1,31 +1,49 @@
-//! Mixed-radix Cooley–Tukey complex-to-complex kernel.
+//! Mixed-radix Cooley–Tukey complex-to-complex kernel (Stockham autosort).
+//!
+//! Stages run innermost radix first, ping-ponging between the output and a
+//! scratch buffer so no digit-reversal pass is needed. At a stage with
+//! sub-transform length `l`, radix `q` and `g = n / (l·q)`, the data is laid out
+//! as `rows[k·(n/l)/g + …]`: element `c` of row `k·q + u` feeds the `q`-point
+//! butterfly for output rows `k + l·v`, so every butterfly sweeps `g`
+//! contiguous elements per row.
+
+use core::array;
+use core::mem;
 
 use crate::codelet;
 use crate::twiddle::twiddle;
 use crate::{Complex, Direction, Error, Float};
 
-/// Decimation-in-time kernel for lengths whose prime factors all have cheap butterflies.
+type C<T> = Complex<T>;
+
+#[derive(Debug, Clone)]
+struct Stage<T> {
+    q: usize,
+    l: usize,
+    g: usize,
+    /// `exp(±2πi·u·k/(l·q))` at index `k·q + u`.
+    tw: Vec<C<T>>,
+    /// `exp(±2πi·v/q)`, used by the generic (non-codelet) radix path.
+    roots: Vec<C<T>>,
+}
+
+/// Decimation-in-time kernel whose stages are fixed at plan time.
 #[derive(Debug, Clone)]
 pub(crate) struct CooleyTukey<T> {
     n: usize,
     dir: Direction,
-    factors: Vec<usize>,
-    /// `exp(±2πi j/n)` for `j` in `0..n`.
-    twiddles: Vec<Complex<T>>,
+    stages: Vec<Stage<T>>,
 }
 
 impl<T: Float> CooleyTukey<T> {
-    /// Plans with an explicit stage order; each radix must be `>= 2` and they must multiply to `n`.
+    /// Plans with an explicit stage order, outermost radix first; each radix
+    /// must be `>= 2` and they must multiply to `n`.
     ///
     /// # Errors
     ///
     /// [`Error::InvalidLength`] for `n == 0`, [`Error::InvalidStrategy`] if the
     /// radices do not multiply to `n`.
-    pub(crate) fn with_radices(
-        n: usize,
-        dir: Direction,
-        factors: Vec<usize>,
-    ) -> Result<Self, Error> {
+    pub(crate) fn with_radices(n: usize, dir: Direction, factors: &[usize]) -> Result<Self, Error> {
         if n == 0 {
             return Err(Error::InvalidLength);
         }
@@ -37,109 +55,165 @@ impl<T: Float> CooleyTukey<T> {
         if product != Some(n) {
             return Err(Error::InvalidStrategy);
         }
-        let twiddles = (0..n)
-            .map(|j| twiddle(j, n, dir))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self {
-            n,
-            dir,
-            factors,
-            twiddles,
-        })
+        let mut stages = Vec::with_capacity(factors.len());
+        let mut l = 1_usize;
+        for &q in factors.iter().rev() {
+            let span = l.checked_mul(q).ok_or(Error::Overflow)?;
+            let g = n.checked_div(span).ok_or(Error::InvalidLength)?;
+            let mut tw = Vec::with_capacity(span);
+            for k in 0..l {
+                for u in 0..q {
+                    let ku = k.checked_mul(u).ok_or(Error::Overflow)?;
+                    tw.push(twiddle(ku, span, dir)?);
+                }
+            }
+            let roots = (0..q)
+                .map(|v| twiddle(v, q, dir))
+                .collect::<Result<Vec<_>, _>>()?;
+            stages.push(Stage { q, l, g, tw, roots });
+            l = span;
+        }
+        Ok(Self { n, dir, stages })
     }
 
     /// Computes the DFT of `input` into `output`; both must have the planned length.
-    pub(crate) fn execute(
-        &self,
-        input: &[Complex<T>],
-        output: &mut [Complex<T>],
-    ) -> Result<(), Error> {
-        self.transform(input, output, &self.factors, 1)
-    }
-
-    fn twiddle_at(&self, index: usize) -> Result<Complex<T>, Error> {
-        let index = index.checked_rem(self.n).ok_or(Error::InvalidLength)?;
-        self.twiddles.get(index).copied().ok_or(Error::Overflow)
-    }
-
-    /// `p`-point DFT of `x` into `y`, via a codelet when one exists and a
-    /// direct `O(p²)` sum otherwise. `p_stride` steps the twiddle table by `n/p`.
-    #[expect(
-        clippy::arithmetic_side_effects,
-        reason = "complex float math cannot overflow"
-    )]
-    fn butterfly(
-        &self,
-        x: &[Complex<T>],
-        y: &mut [Complex<T>],
-        p_stride: usize,
-    ) -> Result<(), Error> {
-        if codelet::apply(x, y, self.dir) {
-            return Ok(());
-        }
-        let p = x.len();
-        for (q, out) in y.iter_mut().enumerate() {
-            let mut sum = Complex::ZERO;
-            for (r, &t) in x.iter().enumerate() {
-                let rq = r.checked_mul(q).ok_or(Error::Overflow)?;
-                let rq = rq.checked_rem(p).ok_or(Error::InvalidLength)?;
-                let index = rq.checked_mul(p_stride).ok_or(Error::Overflow)?;
-                sum = sum + t * self.twiddle_at(index)?;
-            }
-            *out = sum;
-        }
-        Ok(())
-    }
-
-    /// Decimation-in-time step: split `input` into `p` interleaved
-    /// subsequences, transform each, then combine with a `p`-point DFT per
-    /// output column. `stride` is `self.n / input.len()`, the step through the
-    /// twiddle table that yields roots of unity of the current length.
-    #[expect(
-        clippy::arithmetic_side_effects,
-        reason = "complex float math cannot overflow"
-    )]
-    fn transform(
-        &self,
-        input: &[Complex<T>],
-        output: &mut [Complex<T>],
-        factors: &[usize],
-        stride: usize,
-    ) -> Result<(), Error> {
-        let Some((&p, rest)) = factors.split_first() else {
+    pub(crate) fn execute(&self, input: &[C<T>], output: &mut [C<T>]) -> Result<(), Error> {
+        let stage_count = self.stages.len();
+        if stage_count == 0 {
             for (o, &i) in output.iter_mut().zip(input) {
                 *o = i;
             }
             return Ok(());
-        };
-        let m = input
-            .len()
-            .checked_div(p)
-            .filter(|&m| m > 0)
-            .ok_or(Error::InvalidLength)?;
-        let sub_stride = stride.checked_mul(p).ok_or(Error::Overflow)?;
-        for (r, chunk) in output.chunks_exact_mut(m).enumerate() {
-            let gathered: Vec<_> = input.iter().skip(r).step_by(p).copied().collect();
-            self.transform(&gathered, chunk, rest, sub_stride)?;
         }
-
-        // Root-of-unity step for the p-point butterfly: W_p^j = W_n^{j * n/p}.
-        let p_stride = stride.checked_mul(m).ok_or(Error::Overflow)?;
-        let mut scaled = Vec::with_capacity(p);
-        let mut spread = vec![Complex::ZERO; p];
-        for k in 0..m {
-            scaled.clear();
-            for (r, chunk) in output.chunks_exact(m).enumerate() {
-                let y = chunk.get(k).copied().ok_or(Error::Overflow)?;
-                let index = r
-                    .checked_mul(k)
-                    .and_then(|rk| rk.checked_mul(stride))
-                    .ok_or(Error::Overflow)?;
-                scaled.push(y * self.twiddle_at(index)?);
+        let mut scratch = vec![C::ZERO; self.n];
+        for (t, stage) in self.stages.iter().enumerate() {
+            // The last stage must land in `output`; earlier ones alternate backwards.
+            let remaining = stage_count.checked_sub(t).ok_or(Error::Overflow)?;
+            let to_output = remaining.checked_rem(2) == Some(1);
+            if t == 0 {
+                let dst = if to_output {
+                    &mut *output
+                } else {
+                    scratch.as_mut_slice()
+                };
+                self.run(stage, input, dst)?;
+            } else if to_output {
+                self.run(stage, scratch.as_slice(), &mut *output)?;
+            } else {
+                self.run(stage, &*output, scratch.as_mut_slice())?;
             }
-            self.butterfly(&scaled, &mut spread, p_stride)?;
-            for (chunk, &v) in output.chunks_exact_mut(m).zip(&spread) {
-                *chunk.get_mut(k).ok_or(Error::Overflow)? = v;
+        }
+        Ok(())
+    }
+
+    fn run(&self, stage: &Stage<T>, src: &[C<T>], dst: &mut [C<T>]) -> Result<(), Error> {
+        if src.len() != self.n || dst.len() != self.n || stage.g == 0 || stage.l == 0 {
+            return Err(Error::Overflow);
+        }
+        match stage.q {
+            2 => self.run_rows::<2>(stage, src, dst),
+            3 => self.run_rows::<3>(stage, src, dst),
+            4 => self.run_rows::<4>(stage, src, dst),
+            5 => self.run_rows::<5>(stage, src, dst),
+            _ => Self::run_generic(stage, src, dst),
+        }
+    }
+
+    /// Codelet path: for each `k`, the `Q` input rows are contiguous and the `Q`
+    /// output rows live in `Q` equally spaced blocks of `dst`.
+    fn run_rows<const Q: usize>(
+        &self,
+        stage: &Stage<T>,
+        src: &[C<T>],
+        dst: &mut [C<T>],
+    ) -> Result<(), Error> {
+        let g = stage.g;
+        let block_len = stage.l.checked_mul(g).ok_or(Error::Overflow)?;
+        let in_block_len = Q.checked_mul(g).ok_or(Error::Overflow)?;
+        let mut block_iter = dst.chunks_exact_mut(block_len);
+        let mut blocks: [&mut [C<T>]; Q] =
+            array::from_fn(|_| block_iter.next().unwrap_or_default());
+        for (in_block, tw) in src.chunks_exact(in_block_len).zip(stage.tw.chunks_exact(Q)) {
+            let mut row_iter = in_block.chunks_exact(g);
+            let ins: [&[C<T>]; Q] = array::from_fn(|_| row_iter.next().unwrap_or_default());
+            let mut outs: [&mut [C<T>]; Q] = array::from_fn(|_| <&mut [C<T>]>::default());
+            for (out, block) in outs.iter_mut().zip(blocks.iter_mut()) {
+                let (head, tail) = mem::take(block)
+                    .split_at_mut_checked(g)
+                    .ok_or(Error::Overflow)?;
+                *out = head;
+                *block = tail;
+            }
+            let tw: [C<T>; Q] = tw.try_into().map_err(|_| Error::Overflow)?;
+            self.butterfly_rows(&ins, &mut outs, &tw)?;
+        }
+        Ok(())
+    }
+
+    /// Applies twiddles and a `Q`-point codelet down `g` columns.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "complex float math cannot overflow"
+    )]
+    fn butterfly_rows<const Q: usize>(
+        &self,
+        ins: &[&[C<T>]; Q],
+        outs: &mut [&mut [C<T>]; Q],
+        tw: &[C<T>; Q],
+    ) -> Result<(), Error> {
+        let g = ins.first().map_or(0, |row| row.len());
+        let mut x = [C::ZERO; Q];
+        let mut y = [C::ZERO; Q];
+        for c in 0..g {
+            for (u, ((slot, row), &w)) in x.iter_mut().zip(ins).zip(tw).enumerate() {
+                let v = *row.get(c).ok_or(Error::Overflow)?;
+                *slot = if u == 0 { v } else { v * w };
+            }
+            if !codelet::apply(&x, &mut y, self.dir) {
+                return Err(Error::InvalidStrategy);
+            }
+            for (row, &v) in outs.iter_mut().zip(&y) {
+                *row.get_mut(c).ok_or(Error::Overflow)? = v;
+            }
+        }
+        Ok(())
+    }
+
+    /// Direct `O(q²)` butterfly for radices without a codelet.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "complex float math cannot overflow"
+    )]
+    fn run_generic(stage: &Stage<T>, src: &[C<T>], dst: &mut [C<T>]) -> Result<(), Error> {
+        let Stage { q, l, g, tw, roots } = stage;
+        let mut x = vec![C::ZERO; *q];
+        for k in 0..*l {
+            let row0 = k.checked_mul(*q).ok_or(Error::Overflow)?;
+            for c in 0..*g {
+                for (u, slot) in x.iter_mut().enumerate() {
+                    let row = row0.checked_add(u).ok_or(Error::Overflow)?;
+                    let at = row
+                        .checked_mul(*g)
+                        .and_then(|b| b.checked_add(c))
+                        .ok_or(Error::Overflow)?;
+                    let w = tw.get(row).copied().ok_or(Error::Overflow)?;
+                    *slot = src.get(at).copied().ok_or(Error::Overflow)? * w;
+                }
+                for v in 0..*q {
+                    let mut sum = C::ZERO;
+                    for (u, &xu) in x.iter().enumerate() {
+                        let uv = u.checked_mul(v).ok_or(Error::Overflow)?;
+                        let root_index = uv.checked_rem(*q).ok_or(Error::InvalidLength)?;
+                        sum = sum + xu * roots.get(root_index).copied().ok_or(Error::Overflow)?;
+                    }
+                    let at = v
+                        .checked_mul(*l)
+                        .and_then(|b| b.checked_add(k))
+                        .and_then(|row| row.checked_mul(*g))
+                        .and_then(|b| b.checked_add(c))
+                        .ok_or(Error::Overflow)?;
+                    *dst.get_mut(at).ok_or(Error::Overflow)? = sum;
+                }
             }
         }
         Ok(())
@@ -199,7 +273,7 @@ mod tests {
     }
 
     fn plan<T: Float>(n: usize, dir: Direction) -> Result<CooleyTukey<T>, Error> {
-        CooleyTukey::with_radices(n, dir, radices(factorize(n)?))
+        CooleyTukey::with_radices(n, dir, &radices(factorize(n)?))
     }
 
     #[test]
