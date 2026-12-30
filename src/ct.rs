@@ -237,7 +237,10 @@ impl<T: Float> CooleyTukey<T> {
         stage: &Stage<T>,
         src: &[C<T>],
         dst: &mut [C<T>],
-    ) -> Result<(), Error> {
+    ) -> Result<(), Error>
+    where
+        [C<T>; Q]: OddCodelet,
+    {
         let mut blocks = dst.chunks_exact_mut(stage.l);
         let mut outputs: [slice::IterMut<'_, C<T>>; Q] =
             array::from_fn(|_| blocks.next().unwrap_or_default().iter_mut());
@@ -246,7 +249,7 @@ impl<T: Float> CooleyTukey<T> {
             for (v, &w) in x.iter_mut().zip(tw).skip(1) {
                 *v = *v * w;
             }
-            for (out, v) in outputs.iter_mut().zip(odd_prime_dft(x, self.dir)?) {
+            for (out, v) in outputs.iter_mut().zip(x.dft(self.dir)) {
                 *out.next().ok_or(Error::Overflow)? = v;
             }
         }
@@ -260,7 +263,10 @@ impl<T: Float> CooleyTukey<T> {
         stage: &Stage<T>,
         src: &[C<T>],
         dst: &mut [C<T>],
-    ) -> Result<(), Error> {
+    ) -> Result<(), Error>
+    where
+        [C<T>; Q]: OddCodelet,
+    {
         let g = stage.g;
         let block_len = stage.l.checked_mul(g).ok_or(Error::Overflow)?;
         let in_block_len = Q.checked_mul(g).ok_or(Error::Overflow)?;
@@ -290,7 +296,10 @@ impl<T: Float> CooleyTukey<T> {
         ins: &[&[C<T>]; Q],
         outs: &mut [&mut [C<T>]; Q],
         tw: &[C<T>; Q],
-    ) -> Result<(), Error> {
+    ) -> Result<(), Error>
+    where
+        [C<T>; Q]: OddCodelet,
+    {
         match self.dir {
             Direction::Forward => Self::butterfly_rows_dir::<Q, true>(ins, outs, tw),
             Direction::Backward => Self::butterfly_rows_dir::<Q, false>(ins, outs, tw),
@@ -305,7 +314,10 @@ impl<T: Float> CooleyTukey<T> {
         ins: &[&[C<T>]; Q],
         outs: &mut [&mut [C<T>]; Q],
         tw: &[C<T>; Q],
-    ) -> Result<(), Error> {
+    ) -> Result<(), Error>
+    where
+        [C<T>; Q]: OddCodelet,
+    {
         let dir = if FWD {
             Direction::Forward
         } else {
@@ -378,7 +390,7 @@ impl<T: Float> CooleyTukey<T> {
                     let v = *reader.next().ok_or(Error::Overflow)?;
                     *slot = if u == 0 { v } else { v * w };
                 }
-                for (writer, v) in writers.iter_mut().zip(odd_prime_dft(x, dir)?) {
+                for (writer, v) in writers.iter_mut().zip(x.dft(dir)) {
                     *writer.next().ok_or(Error::Overflow)? = v;
                 }
             }
@@ -462,32 +474,56 @@ fn radix4_pass<T: Float>(
     }
 }
 
-/// Dispatches to the 7-, 11- or 13-point codelet for `Q` in `{7, 11, 13}`, without allocating.
-fn odd_prime_dft<T: Float, const Q: usize>(
-    x: [C<T>; Q],
-    dir: Direction,
-) -> Result<[C<T>; Q], Error> {
-    fn put<T: Float, const N: usize, const Q: usize>(out: &mut [C<T>; Q], r: [C<T>; N]) -> bool {
-        if N != Q {
-            return false;
-        }
-        for (o, v) in out.iter_mut().zip(r) {
-            *o = v;
-        }
-        true
+/// Fixed-size codelet selected by array length, so the call monomorphises without copies.
+/// Implemented for every radix that has a codelet.
+trait OddCodelet: Sized {
+    fn dft(self, dir: Direction) -> Self;
+}
+
+impl<T: Float> OddCodelet for [C<T>; 2] {
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "complex float math cannot overflow"
+    )]
+    fn dft(self, _dir: Direction) -> Self {
+        let [a, b] = self;
+        [a + b, a - b]
     }
-    let mut out = x;
-    let slice = x.as_slice();
-    let done = match Q {
-        7 => <[C<T>; 7]>::try_from(slice).is_ok_and(|v| put(&mut out, codelet::dft7(v, dir))),
-        11 => <[C<T>; 11]>::try_from(slice).is_ok_and(|v| put(&mut out, codelet::dft11(v, dir))),
-        13 => <[C<T>; 13]>::try_from(slice).is_ok_and(|v| put(&mut out, codelet::dft13(v, dir))),
-        _ => false,
-    };
-    if done {
-        Ok(out)
-    } else {
-        Err(Error::InvalidStrategy)
+}
+
+impl<T: Float> OddCodelet for [C<T>; 3] {
+    fn dft(self, dir: Direction) -> Self {
+        codelet::dft3(self, dir)
+    }
+}
+
+impl<T: Float> OddCodelet for [C<T>; 4] {
+    fn dft(self, dir: Direction) -> Self {
+        codelet::dft4(self, dir)
+    }
+}
+
+impl<T: Float> OddCodelet for [C<T>; 5] {
+    fn dft(self, dir: Direction) -> Self {
+        codelet::dft5(self, dir)
+    }
+}
+
+impl<T: Float> OddCodelet for [C<T>; 7] {
+    fn dft(self, dir: Direction) -> Self {
+        codelet::dft7(self, dir)
+    }
+}
+
+impl<T: Float> OddCodelet for [C<T>; 11] {
+    fn dft(self, dir: Direction) -> Self {
+        codelet::dft11(self, dir)
+    }
+}
+
+impl<T: Float> OddCodelet for [C<T>; 13] {
+    fn dft(self, dir: Direction) -> Self {
+        codelet::dft13(self, dir)
     }
 }
 
