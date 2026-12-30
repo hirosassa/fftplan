@@ -9,8 +9,8 @@ updates:
     cooldown:
       default-days: 7
 
-  # GitHub Actions: every update in one PR. Pins are verified by
-  # .github/workflows/verify-lockfile.yaml, so run `gh actions-lock` on that PR if it fails.
+  # GitHub Actions: every update in one PR. Dependabot updates the workflows and
+  # .github/workflows/actions.lock together; verify-lockfile.yaml checks that they agree.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
