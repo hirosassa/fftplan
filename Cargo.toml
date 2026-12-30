@@ -1,0 +1,48 @@
+[package]
+name = "rfftw"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Pure Rust FFT library with an FFTW-style planner and codelets"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+
+# Production suppression allowlist (see rust-hardening skill). `#[expect(.., reason = ..)]`
+# at the narrowest scope, only for:
+#   arithmetic_side_effects : f32/f64 float math (integer math must use checked_*)
+#   indexing_slicing        : constant indices into fixed-size [_; N]
+#   as_conversions, cast_*  : deliberate, documented conversions
+# Never suppressed in production: unwrap_used, expect_used, panic, unreachable,
+# todo, unimplemented, string_slice.
+[lints.rust]
+warnings = "deny"
+# No unsafe yet; loosen to "deny" (with per-block SAFETY comments) if SIMD needs it.
+unsafe_code = "forbid"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"
+indexing_slicing = "deny"
+string_slice = "deny"
+unwrap_in_result = "deny"
+arithmetic_side_effects = "deny"
+let_underscore_must_use = "deny"
+as_conversions = "deny"
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_sign_loss = "deny"
+cast_lossless = "warn"
+float_cmp = "deny"
+lossy_float_literal = "deny"
+allow_attributes = "warn"
+allow_attributes_without_reason = "deny"
+pedantic = { level = "warn", priority = -1 }
+
+[profile.release]
+overflow-checks = true
