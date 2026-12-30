@@ -1,11 +1,16 @@
 version: 2
 updates:
+  # Rust dependencies (including dev-dependencies): one PR per package, so each bump can be
+  # reviewed and reverted on its own. No `groups` entry on purpose.
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
       interval: "weekly"
     cooldown:
       default-days: 7
+
+  # GitHub Actions: every update in one PR. Pins are verified by
+  # .github/workflows/verify-lockfile.yaml, so run `gh actions-lock` on that PR if it fails.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
