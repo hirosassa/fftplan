@@ -237,4 +237,4 @@ cargo bench --bench c2c_f32   # f32
 
 ## License
 
-Licensed under either of Apache License 2.0 or MIT license, at your option.
+MIT. See [LICENSE](LICENSE).
