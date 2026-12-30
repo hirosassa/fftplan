@@ -12,6 +12,8 @@ pub enum Error {
     Overflow,
     /// A strategy or wisdom string is malformed or does not fit the transform.
     InvalidStrategy,
+    /// A worker thread panicked or could not finish its share of a parallel transform.
+    WorkerFailed,
 }
 
 impl fmt::Display for Error {
@@ -25,6 +27,7 @@ impl fmt::Display for Error {
                 )
             }
             Self::Overflow => write!(f, "integer overflow while sizing a transform"),
+            Self::WorkerFailed => write!(f, "a worker thread failed"),
             Self::InvalidStrategy => write!(f, "invalid or inapplicable planning strategy"),
         }
     }

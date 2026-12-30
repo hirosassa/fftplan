@@ -2,6 +2,41 @@
 
 use crate::{Complex, Direction, Error, Float, Plan};
 
+fn line_index(i: usize, base: usize, stride: usize) -> Result<usize, Error> {
+    i.checked_mul(stride)
+        .and_then(|o| o.checked_add(base))
+        .ok_or(Error::Overflow)
+}
+
+fn gather_line<T: Float>(
+    data: &[Complex<T>],
+    base: usize,
+    stride: usize,
+    out: &mut [Complex<T>],
+) -> Result<(), Error> {
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = data
+            .get(line_index(i, base, stride)?)
+            .copied()
+            .ok_or(Error::Overflow)?;
+    }
+    Ok(())
+}
+
+fn scatter_line<T: Float>(
+    data: &mut [Complex<T>],
+    base: usize,
+    stride: usize,
+    src: &[Complex<T>],
+) -> Result<(), Error> {
+    for (i, &v) in src.iter().enumerate() {
+        *data
+            .get_mut(line_index(i, base, stride)?)
+            .ok_or(Error::Overflow)? = v;
+    }
+    Ok(())
+}
+
 /// Transforms one strided line of `data` in place through the scratch buffers.
 fn transform_line<T: Float>(
     plan: &Plan<T>,
@@ -11,22 +46,9 @@ fn transform_line<T: Float>(
     gathered: &mut [Complex<T>],
     transformed: &mut [Complex<T>],
 ) -> Result<(), Error> {
-    for (i, slot) in gathered.iter_mut().enumerate() {
-        let at = i
-            .checked_mul(stride)
-            .and_then(|o| o.checked_add(base))
-            .ok_or(Error::Overflow)?;
-        *slot = data.get(at).copied().ok_or(Error::Overflow)?;
-    }
+    gather_line(data, base, stride, gathered)?;
     plan.execute(gathered, transformed)?;
-    for (i, &v) in transformed.iter().enumerate() {
-        let at = i
-            .checked_mul(stride)
-            .and_then(|o| o.checked_add(base))
-            .ok_or(Error::Overflow)?;
-        *data.get_mut(at).ok_or(Error::Overflow)? = v;
-    }
-    Ok(())
+    scatter_line(data, base, stride, transformed)
 }
 
 /// Many identical 1D transforms over a strided in-memory layout, as in FFTW's
@@ -184,38 +206,148 @@ impl<T: Float> PlanNd<T> {
     ///
     /// [`Error::LengthMismatch`] if `data` differs from the element count.
     pub fn execute_inplace(&self, data: &mut [Complex<T>]) -> Result<(), Error> {
-        if data.len() != self.total {
-            return Err(Error::LengthMismatch {
-                expected: self.total,
-                actual: data.len(),
-            });
-        }
+        self.check_len(data.len())?;
         for (axis, plan) in self.axes.iter().enumerate() {
-            let dim = *self.dims.get(axis).ok_or(Error::Overflow)?;
-            let inner = self
-                .dims
-                .iter()
-                .skip(axis.checked_add(1).ok_or(Error::Overflow)?)
-                .try_fold(1_usize, |acc, &d| acc.checked_mul(d))
-                .ok_or(Error::Overflow)?;
-            let outer = self
-                .total
-                .checked_div(dim.checked_mul(inner).ok_or(Error::Overflow)?)
-                .ok_or(Error::InvalidLength)?;
-            let block = dim.checked_mul(inner).ok_or(Error::Overflow)?;
-            let mut gathered = vec![Complex::ZERO; dim];
-            let mut transformed = vec![Complex::ZERO; dim];
-            for o in 0..outer {
-                for i in 0..inner {
-                    let base = o
-                        .checked_mul(block)
-                        .and_then(|v| v.checked_add(i))
-                        .ok_or(Error::Overflow)?;
-                    transform_line(plan, data, base, inner, &mut gathered, &mut transformed)?;
+            let geometry = self.geometry(axis)?;
+            let mut gathered = vec![Complex::ZERO; geometry.dim];
+            let mut transformed = vec![Complex::ZERO; geometry.dim];
+            for line in 0..geometry.lines {
+                let base = geometry.base(line)?;
+                transform_line(
+                    plan,
+                    data,
+                    base,
+                    geometry.inner,
+                    &mut gathered,
+                    &mut transformed,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// In-place transform that spreads each axis pass over `threads` scoped
+    /// threads (`0` and `1` both mean a single worker).
+    ///
+    /// Workers read the current data, transform their share of lines into
+    /// private buffers, and the results are written back after the join, so no
+    /// shared mutable state is needed.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::LengthMismatch`] if `data` differs from the element count,
+    /// [`Error::WorkerFailed`] if a worker thread panics.
+    pub fn execute_inplace_parallel(
+        &self,
+        data: &mut [Complex<T>],
+        threads: usize,
+    ) -> Result<(), Error> {
+        self.check_len(data.len())?;
+        let threads = threads.max(1);
+        for (axis, plan) in self.axes.iter().enumerate() {
+            let geometry = self.geometry(axis)?;
+            let per_worker = geometry.lines.div_ceil(threads);
+            let shared: &[Complex<T>] = data;
+            let results = std::thread::scope(|scope| {
+                let mut workers = Vec::new();
+                for worker in 0..threads {
+                    let start = worker.checked_mul(per_worker).ok_or(Error::Overflow)?;
+                    let end = start
+                        .checked_add(per_worker)
+                        .ok_or(Error::Overflow)?
+                        .min(geometry.lines);
+                    if start >= end {
+                        break;
+                    }
+                    workers.push((
+                        start,
+                        scope.spawn(move || -> Result<Vec<Complex<T>>, Error> {
+                            let mut out = Vec::new();
+                            let mut gathered = vec![Complex::ZERO; geometry.dim];
+                            let mut transformed = vec![Complex::ZERO; geometry.dim];
+                            for line in start..end {
+                                gather_line(
+                                    shared,
+                                    geometry.base(line)?,
+                                    geometry.inner,
+                                    &mut gathered,
+                                )?;
+                                plan.execute(&gathered, &mut transformed)?;
+                                out.extend_from_slice(&transformed);
+                            }
+                            Ok(out)
+                        }),
+                    ));
+                }
+                workers
+                    .into_iter()
+                    .map(|(start, handle)| {
+                        let lines = handle.join().map_err(|_| Error::WorkerFailed)??;
+                        Ok((start, lines))
+                    })
+                    .collect::<Result<Vec<_>, Error>>()
+            })?;
+            for (start, lines) in results {
+                for (offset, line) in lines.chunks_exact(geometry.dim).enumerate() {
+                    let index = start.checked_add(offset).ok_or(Error::Overflow)?;
+                    scatter_line(data, geometry.base(index)?, geometry.inner, line)?;
                 }
             }
         }
         Ok(())
+    }
+
+    fn check_len(&self, actual: usize) -> Result<(), Error> {
+        if actual == self.total {
+            Ok(())
+        } else {
+            Err(Error::LengthMismatch {
+                expected: self.total,
+                actual,
+            })
+        }
+    }
+
+    fn geometry(&self, axis: usize) -> Result<AxisGeometry, Error> {
+        let dim = *self.dims.get(axis).ok_or(Error::Overflow)?;
+        let inner = self
+            .dims
+            .iter()
+            .skip(axis.checked_add(1).ok_or(Error::Overflow)?)
+            .try_fold(1_usize, |acc, &d| acc.checked_mul(d))
+            .ok_or(Error::Overflow)?;
+        let block = dim.checked_mul(inner).ok_or(Error::Overflow)?;
+        let outer = self.total.checked_div(block).ok_or(Error::InvalidLength)?;
+        Ok(AxisGeometry {
+            dim,
+            inner,
+            block,
+            lines: outer.checked_mul(inner).ok_or(Error::Overflow)?,
+        })
+    }
+}
+
+/// Layout of the 1D lines along one axis of a row-major array.
+#[derive(Debug, Clone, Copy)]
+struct AxisGeometry {
+    dim: usize,
+    /// Distance between consecutive elements of a line.
+    inner: usize,
+    /// Elements spanned by one outer index: `dim * inner`.
+    block: usize,
+    /// Number of lines along this axis.
+    lines: usize,
+}
+
+impl AxisGeometry {
+    /// Offset of the first element of line number `line`.
+    fn base(&self, line: usize) -> Result<usize, Error> {
+        let outer_index = line.checked_div(self.inner).ok_or(Error::InvalidLength)?;
+        let inner_index = line.checked_rem(self.inner).ok_or(Error::InvalidLength)?;
+        outer_index
+            .checked_mul(self.block)
+            .and_then(|o| o.checked_add(inner_index))
+            .ok_or(Error::Overflow)
     }
 }
 
@@ -295,6 +427,42 @@ mod tests {
                 close(&out, &naive_nd(&x, &dims, dir), 1e-9);
             }
         }
+    }
+
+    #[test]
+    fn parallel_execution_matches_serial_for_any_thread_count() {
+        for dims in [
+            vec![8, 6, 5],
+            vec![4, 5],
+            vec![30],
+            vec![1, 9],
+            vec![7, 2, 2, 3],
+        ] {
+            let total: usize = dims.iter().product();
+            let x = signal(total, 1.1);
+            let plan = PlanNd::new(&dims, Direction::Forward).unwrap();
+            let mut serial = x.clone();
+            plan.execute_inplace(&mut serial).unwrap();
+            for threads in [0, 1, 2, 3, 64] {
+                let mut parallel = x.clone();
+                plan.execute_inplace_parallel(&mut parallel, threads)
+                    .unwrap();
+                close(&parallel, &serial, 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_execution_rejects_wrong_buffer_length() {
+        let plan = PlanNd::<f64>::new(&[3, 4], Direction::Forward).unwrap();
+        assert_eq!(
+            plan.execute_inplace_parallel(&mut [Complex::ZERO; 11], 4)
+                .unwrap_err(),
+            Error::LengthMismatch {
+                expected: 12,
+                actual: 11
+            }
+        );
     }
 
     #[test]
