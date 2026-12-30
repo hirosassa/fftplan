@@ -61,6 +61,43 @@ pub(crate) fn dft5<T: Float>([x0, x1, x2, x3, x4]: [C<T>; 5], dir: Direction) ->
     [x0 + t1 + t2, m1 + n1, m2 + n2, m2 - n2, m1 - n1]
 }
 
+/// 7-point DFT using the real/odd pairing `x_j ± x_{7-j}` (3 cosine and 3 sine constants).
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "complex float math cannot overflow"
+)]
+pub(crate) fn dft7<T: Float>([x0, x1, x2, x3, x4, x5, x6]: [C<T>; 7], dir: Direction) -> [C<T>; 7] {
+    let [c1, c2, c3] = [
+        0.623_489_801_858_733_6,
+        -0.222_520_933_956_314_34,
+        -0.900_968_867_902_419,
+    ]
+    .map(T::from_f64);
+    let [s1, s2, s3] = [
+        0.781_831_482_468_029_8,
+        0.974_927_912_181_823_6,
+        0.433_883_739_117_558_23,
+    ]
+    .map(T::from_f64);
+    let (t1, t2, t3) = (x1 + x6, x2 + x5, x3 + x4);
+    let (d1, d2, d3) = (x1 - x6, x2 - x5, x3 - x4);
+    let re1 = x0 + t1.scale(c1) + t2.scale(c2) + t3.scale(c3);
+    let re2 = x0 + t1.scale(c2) + t2.scale(c3) + t3.scale(c1);
+    let re3 = x0 + t1.scale(c3) + t2.scale(c1) + t3.scale(c2);
+    let im1 = quarter_turn(d1.scale(s1) + d2.scale(s2) + d3.scale(s3), dir);
+    let im2 = quarter_turn(d1.scale(s2) - d2.scale(s3) - d3.scale(s1), dir);
+    let im3 = quarter_turn(d1.scale(s3) - d2.scale(s1) + d3.scale(s2), dir);
+    [
+        x0 + t1 + t2 + t3,
+        re1 + im1,
+        re2 + im2,
+        re3 + im3,
+        re3 - im3,
+        re2 - im2,
+        re1 - im1,
+    ]
+}
+
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test code")]
 mod tests {
@@ -96,5 +133,6 @@ mod tests {
         check::<3>(dft3);
         check::<4>(dft4);
         check::<5>(dft5);
+        check::<7>(dft7);
     }
 }

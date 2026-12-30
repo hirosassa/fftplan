@@ -127,6 +127,7 @@ fn butterfly_cost(p: usize) -> Result<f64, Error> {
         3 => 14.0,
         4 => 16.0,
         5 => 34.0,
+        7 => 72.0,
         _ => {
             let p = usize_to_f64(p)?;
             8.0 * p * p
