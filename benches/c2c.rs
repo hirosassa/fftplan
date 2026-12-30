@@ -27,6 +27,14 @@ fn bench_c2c(c: &mut Criterion) {
             b.iter(|| plan.execute(black_box(&input), &mut out).unwrap());
         });
 
+        let mut scratch = vec![Complex::ZERO; plan.scratch_len()];
+        group.bench_with_input(BenchmarkId::new("rfftw_scratch", n), &n, |b, _| {
+            b.iter(|| {
+                plan.execute_with_scratch(black_box(&input), &mut out, &mut scratch)
+                    .unwrap();
+            });
+        });
+
         let fft = FftPlanner::<f64>::new().plan_fft_forward(n);
         let source: Vec<Complex64> = input.iter().map(|c| Complex64::new(c.re, c.im)).collect();
         let mut buf = source.clone();
@@ -34,6 +42,13 @@ fn bench_c2c(c: &mut Criterion) {
             b.iter(|| {
                 buf.copy_from_slice(black_box(&source));
                 fft.process(&mut buf);
+            });
+        });
+        let mut fft_scratch = vec![Complex64::default(); fft.get_inplace_scratch_len()];
+        group.bench_with_input(BenchmarkId::new("rustfft_scratch", n), &n, |b, _| {
+            b.iter(|| {
+                buf.copy_from_slice(black_box(&source));
+                fft.process_with_scratch(&mut buf, &mut fft_scratch);
             });
         });
     }

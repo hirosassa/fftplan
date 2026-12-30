@@ -77,7 +77,18 @@ impl<T: Float> CooleyTukey<T> {
     }
 
     /// Computes the DFT of `input` into `output`; both must have the planned length.
-    pub(crate) fn execute(&self, input: &[C<T>], output: &mut [C<T>]) -> Result<(), Error> {
+    /// Elements of scratch space `execute` needs: a single stage writes straight to the
+    /// output, anything longer ping-pongs through a second buffer.
+    pub(crate) fn scratch_len(&self) -> usize {
+        if self.stages.len() > 1 { self.n } else { 0 }
+    }
+
+    pub(crate) fn execute(
+        &self,
+        input: &[C<T>],
+        output: &mut [C<T>],
+        scratch: &mut [C<T>],
+    ) -> Result<(), Error> {
         let stage_count = self.stages.len();
         if stage_count == 0 {
             for (o, &i) in output.iter_mut().zip(input) {
@@ -85,7 +96,15 @@ impl<T: Float> CooleyTukey<T> {
             }
             return Ok(());
         }
-        let mut scratch = vec![C::ZERO; self.n];
+        let scratch = if stage_count > 1 {
+            let available = scratch.len();
+            scratch.get_mut(..self.n).ok_or(Error::LengthMismatch {
+                expected: self.n,
+                actual: available,
+            })?
+        } else {
+            Default::default()
+        };
         for (t, stage) in self.stages.iter().enumerate() {
             // The last stage must land in `output`; earlier ones alternate backwards.
             let remaining = stage_count.checked_sub(t).ok_or(Error::Overflow)?;
@@ -94,13 +113,13 @@ impl<T: Float> CooleyTukey<T> {
                 let dst = if to_output {
                     &mut *output
                 } else {
-                    scratch.as_mut_slice()
+                    &mut *scratch
                 };
                 self.run(stage, input, dst)?;
             } else if to_output {
-                self.run(stage, scratch.as_slice(), &mut *output)?;
+                self.run(stage, &*scratch, &mut *output)?;
             } else {
-                self.run(stage, &*output, scratch.as_mut_slice())?;
+                self.run(stage, &*output, &mut *scratch)?;
             }
         }
         Ok(())
@@ -618,6 +637,17 @@ mod tests {
             .fold(0.0, f64::max)
     }
 
+    trait Run<T: Float> {
+        fn run_all(&self, input: &[C<T>], output: &mut [C<T>]) -> Result<(), Error>;
+    }
+
+    impl<T: Float> Run<T> for CooleyTukey<T> {
+        fn run_all(&self, input: &[C<T>], output: &mut [C<T>]) -> Result<(), Error> {
+            let mut scratch = vec![C::ZERO; self.scratch_len()];
+            self.execute(input, output, &mut scratch)
+        }
+    }
+
     fn plan<T: Float>(n: usize, dir: Direction) -> Result<CooleyTukey<T>, Error> {
         CooleyTukey::with_radices(n, dir, &radices(factorize(n)?))
     }
@@ -628,7 +658,7 @@ mod tests {
             for dir in [Direction::Forward, Direction::Backward] {
                 let input = signal(n);
                 let mut out = vec![Complex::ZERO; n];
-                plan(n, dir).unwrap().execute(&input, &mut out).unwrap();
+                plan(n, dir).unwrap().run_all(&input, &mut out).unwrap();
                 let expected = reference::dft(&input, dir).unwrap();
                 assert!(max_err(&out, &expected) < 1e-8, "n={n} dir={dir:?}");
             }
@@ -642,7 +672,7 @@ mod tests {
             let mut out = vec![Complex::ZERO; n];
             plan(n, Direction::Forward)
                 .unwrap()
-                .execute(&input, &mut out)
+                .run_all(&input, &mut out)
                 .unwrap();
             let expected = reference::dft(&input, Direction::Forward).unwrap();
             assert!(max_err(&out, &expected) < 1e-7, "n={n}");
@@ -659,7 +689,7 @@ mod tests {
         let mut out = vec![Complex::ZERO; n];
         plan(n, Direction::Forward)
             .unwrap()
-            .execute(&input, &mut out)
+            .run_all(&input, &mut out)
             .unwrap();
         let wide: Vec<_> = input
             .iter()
@@ -686,11 +716,11 @@ mod tests {
         let mut back = vec![Complex::ZERO; n];
         plan(n, Direction::Forward)
             .unwrap()
-            .execute(&input, &mut freq)
+            .run_all(&input, &mut freq)
             .unwrap();
         plan(n, Direction::Backward)
             .unwrap()
-            .execute(&freq, &mut back)
+            .run_all(&freq, &mut back)
             .unwrap();
         let scale = f64::from(u32::try_from(n).unwrap());
         let expected: Vec<_> = input

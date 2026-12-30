@@ -89,16 +89,43 @@ impl<T: Float> Plan<T> {
         false
     }
 
-    /// Computes the DFT of `input` into `output`.
+    /// Scratch elements [`Self::execute_with_scratch`] needs (0 for plans that need none).
+    #[must_use]
+    pub fn scratch_len(&self) -> usize {
+        match &self.kernel {
+            Kernel::CooleyTukey(k) => k.scratch_len(),
+            Kernel::Rader(_) | Kernel::Bluestein(_) => 0,
+        }
+    }
+
+    /// Computes the DFT of `input` into `output`, allocating scratch space internally.
+    ///
+    /// Prefer [`Self::execute_with_scratch`] in loops: it reuses one buffer across calls.
     ///
     /// # Errors
     ///
     /// [`Error::LengthMismatch`] if either buffer differs from the planned length.
     pub fn execute(&self, input: &[Complex<T>], output: &mut [Complex<T>]) -> Result<(), Error> {
+        let mut scratch = vec![Complex::ZERO; self.scratch_len()];
+        self.execute_with_scratch(input, output, &mut scratch)
+    }
+
+    /// Like [`Self::execute`], but uses the caller's scratch buffer instead of allocating.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::LengthMismatch`] if `input` or `output` differs from the planned length, or
+    /// `scratch` is shorter than [`Self::scratch_len`].
+    pub fn execute_with_scratch(
+        &self,
+        input: &[Complex<T>],
+        output: &mut [Complex<T>],
+        scratch: &mut [Complex<T>],
+    ) -> Result<(), Error> {
         check_len(self.n, input.len())?;
         check_len(self.n, output.len())?;
         match &self.kernel {
-            Kernel::CooleyTukey(k) => k.execute(input, output),
+            Kernel::CooleyTukey(k) => k.execute(input, output, scratch),
             Kernel::Rader(k) => k.execute(input, output),
             Kernel::Bluestein(k) => k.execute(input, output),
         }
@@ -267,6 +294,38 @@ mod tests {
             })
             .fold(0.0, f64::max);
         assert!(err < 1e-2, "err={err}");
+    }
+
+    #[test]
+    fn scratch_api_matches_execute_and_validates_the_buffer() {
+        for n in [1, 4, 12, 17, 64, 143, 360] {
+            let plan = Plan::<f64>::new(n, Direction::Forward).unwrap();
+            let input = signal(n);
+            let mut expected = vec![Complex::ZERO; n];
+            plan.execute(&input, &mut expected).unwrap();
+            let mut scratch = vec![Complex::ZERO; plan.scratch_len()];
+            let mut out = vec![Complex::ZERO; n];
+            // Reusing the buffer across calls must not leak state between transforms.
+            for _ in 0..3 {
+                plan.execute_with_scratch(&input, &mut out, &mut scratch)
+                    .unwrap();
+                assert!(max_err(&out, &expected) < 1e-12, "n={n}");
+            }
+        }
+        let plan = Plan::<f64>::new(64, Direction::Forward).unwrap();
+        assert!(plan.scratch_len() > 0);
+        let mut short = vec![Complex::ZERO; plan.scratch_len() - 1];
+        let mut out = vec![Complex::ZERO; 64];
+        assert_eq!(
+            plan.execute_with_scratch(&signal(64), &mut out, &mut short)
+                .unwrap_err(),
+            Error::LengthMismatch {
+                expected: 64,
+                actual: 63
+            }
+        );
+        let single = Plan::<f64>::new(5, Direction::Forward).unwrap();
+        assert_eq!(single.scratch_len(), 0);
     }
 
     #[test]
