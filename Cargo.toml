@@ -6,8 +6,6 @@ rust-version = "1.85"
 description = "Pure Rust FFT library with an FFTW-style planner and codelets"
 license = "MIT OR Apache-2.0"
 
-[dependencies]
-
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 rustfft = "6"
@@ -22,6 +20,10 @@ harness = false
 
 [[bench]]
 name = "kernel16"
+harness = false
+
+[[bench]]
+name = "simd4"
 harness = false
 
 # Production suppression allowlist (see rust-hardening skill). `#[expect(.., reason = ..)]`
