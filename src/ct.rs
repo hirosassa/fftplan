@@ -218,7 +218,7 @@ impl<T: Float> CooleyTukey<T> {
                         return Err(Error::Overflow);
                     };
                     let [r0, r1, r2, r3, r4] =
-                        codelet::dft5([*x0, *x1 * *w1, *x2 * *w2, *x3 * *w3, *x4 * *w4], dir);
+                        T::dft5([*x0, *x1 * *w1, *x2 * *w2, *x3 * *w3, *x4 * *w4], dir);
                     (*y0, *y1, *y2, *y3, *y4) = (r0, r1, r2, r3, r4);
                 }
             }
@@ -370,7 +370,7 @@ impl<T: Float> CooleyTukey<T> {
                 .zip(o3.iter_mut().zip(o4.iter_mut()))
             {
                 let [r0, r1, r2, r3, r4] =
-                    codelet::dft5([*a, *b * *w1, *c * *w2, *d * *w3, *e * *w4], dir);
+                    T::dft5([*a, *b * *w1, *c * *w2, *d * *w3, *e * *w4], dir);
                 (*y0, *y1, *y2, *y3, *y4) = (r0, r1, r2, r3, r4);
             }
             return Ok(());
@@ -505,25 +505,25 @@ impl<T: Float> OddCodelet for [C<T>; 4] {
 
 impl<T: Float> OddCodelet for [C<T>; 5] {
     fn dft(self, dir: Direction) -> Self {
-        codelet::dft5(self, dir)
+        T::dft5(self, dir)
     }
 }
 
 impl<T: Float> OddCodelet for [C<T>; 7] {
     fn dft(self, dir: Direction) -> Self {
-        codelet::dft7(self, dir)
+        T::dft7(self, dir)
     }
 }
 
 impl<T: Float> OddCodelet for [C<T>; 11] {
     fn dft(self, dir: Direction) -> Self {
-        codelet::dft11(self, dir)
+        T::dft11(self, dir)
     }
 }
 
 impl<T: Float> OddCodelet for [C<T>; 13] {
     fn dft(self, dir: Direction) -> Self {
-        codelet::dft13(self, dir)
+        T::dft13(self, dir)
     }
 }
 

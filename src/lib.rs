@@ -14,6 +14,7 @@ mod rader;
 mod real;
 #[cfg(test)]
 mod reference;
+mod simd;
 mod strategy;
 mod twiddle;
 

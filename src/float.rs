@@ -1,6 +1,8 @@
 use core::fmt::Debug;
 use core::ops::{Add, Mul, Neg, Sub};
 
+use crate::{Complex, Direction, codelet};
+
 /// Scalar type usable as the component of a [`crate::Complex`].
 pub trait Float:
     Copy
@@ -24,10 +26,50 @@ pub trait Float:
     /// since software `fma` is far slower than a multiply and an add).
     #[must_use]
     fn mul_add(self, a: Self, b: Self) -> Self;
+
+    /// 5-point DFT; scalar by default, overridden with a vector kernel where one exists.
+    #[must_use]
+    fn dft5(x: [Complex<Self>; 5], dir: Direction) -> [Complex<Self>; 5] {
+        codelet::dft5(x, dir)
+    }
+
+    /// 7-point DFT (see [`Self::dft5`]).
+    #[must_use]
+    fn dft7(x: [Complex<Self>; 7], dir: Direction) -> [Complex<Self>; 7] {
+        codelet::dft7(x, dir)
+    }
+
+    /// 11-point DFT (see [`Self::dft5`]).
+    #[must_use]
+    fn dft11(x: [Complex<Self>; 11], dir: Direction) -> [Complex<Self>; 11] {
+        codelet::dft11(x, dir)
+    }
+
+    /// 13-point DFT (see [`Self::dft5`]).
+    #[must_use]
+    fn dft13(x: [Complex<Self>; 13], dir: Direction) -> [Complex<Self>; 13] {
+        codelet::dft13(x, dir)
+    }
 }
 
 impl Float for f64 {
     const ZERO: Self = 0.0;
+
+    fn dft5(x: [Complex<Self>; 5], dir: Direction) -> [Complex<Self>; 5] {
+        crate::simd::dft5(x, dir)
+    }
+
+    fn dft7(x: [Complex<Self>; 7], dir: Direction) -> [Complex<Self>; 7] {
+        crate::simd::dft7(x, dir)
+    }
+
+    fn dft11(x: [Complex<Self>; 11], dir: Direction) -> [Complex<Self>; 11] {
+        crate::simd::dft11(x, dir)
+    }
+
+    fn dft13(x: [Complex<Self>; 13], dir: Direction) -> [Complex<Self>; 13] {
+        crate::simd::dft13(x, dir)
+    }
 
     fn from_f64(x: f64) -> Self {
         x

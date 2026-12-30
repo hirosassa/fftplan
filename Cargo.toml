@@ -9,7 +9,6 @@ license = "MIT OR Apache-2.0"
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 rustfft = "6"
-wide = "0.7.33"
 
 [[bench]]
 name = "c2c"
@@ -77,3 +76,6 @@ pedantic = { level = "warn", priority = -1 }
 
 [profile.release]
 overflow-checks = true
+
+[dependencies]
+wide = "0.7.33"
