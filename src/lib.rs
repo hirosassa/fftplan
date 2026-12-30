@@ -1,4 +1,4 @@
-//! Pure Rust FFT library with an FFTW-style planner and codelets.
+#![doc = include_str!("../README.md")]
 
 mod bluestein;
 mod codelet;
