@@ -648,6 +648,72 @@ mod tests {
         }
     }
 
+    #[test]
+    fn execute_rejects_buffers_that_do_not_match_the_planned_length() {
+        let p = plan::<f64>(8, Direction::Forward).unwrap();
+        let mut scratch = vec![C::ZERO; p.scratch_len()];
+        let good = vec![C::ZERO; 8];
+        let short = vec![C::ZERO; 7];
+        assert_eq!(
+            p.execute(&short, &mut good.clone(), &mut scratch)
+                .unwrap_err(),
+            Error::Overflow,
+            "short input"
+        );
+        assert_eq!(
+            p.execute(&good, &mut short.clone(), &mut scratch)
+                .unwrap_err(),
+            Error::Overflow,
+            "short output"
+        );
+    }
+
+    #[test]
+    fn a_short_scratch_buffer_is_reported_with_its_actual_length() {
+        let p = plan::<f64>(16, Direction::Forward).unwrap();
+        let mut scratch = vec![C::ZERO; 15];
+        let input = vec![C::ZERO; 16];
+        let mut out = vec![C::ZERO; 16];
+        assert_eq!(
+            p.execute(&input, &mut out, &mut scratch).unwrap_err(),
+            Error::LengthMismatch {
+                expected: 16,
+                actual: 15
+            }
+        );
+    }
+
+    fn check_codelet_impl<const N: usize>()
+    where
+        [C<f64>; N]: OddCodelet,
+    {
+        for dir in [Direction::Forward, Direction::Backward] {
+            let x: [C<f64>; N] = core::array::from_fn(|i| {
+                let t = f64::from(u32::try_from(i).unwrap());
+                Complex::new((t * 0.9).sin() + 0.5, (t * 1.7).cos() - 0.2 * t)
+            });
+            let want = reference::dft(&x, dir).unwrap();
+            let got = x.dft(dir);
+            for (g, w) in got.iter().zip(&want) {
+                assert!(
+                    (g.re - w.re).abs() < 1e-12 && (g.im - w.im).abs() < 1e-12,
+                    "N={N} {dir:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_codelet_trait_impl_computes_the_dft_of_its_length() {
+        check_codelet_impl::<2>();
+        check_codelet_impl::<3>();
+        check_codelet_impl::<4>();
+        check_codelet_impl::<5>();
+        check_codelet_impl::<7>();
+        check_codelet_impl::<11>();
+        check_codelet_impl::<13>();
+    }
+
     fn plan<T: Float>(n: usize, dir: Direction) -> Result<CooleyTukey<T>, Error> {
         CooleyTukey::with_radices(n, dir, &radices(factorize(n)?))
     }

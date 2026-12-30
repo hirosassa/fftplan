@@ -52,6 +52,16 @@ pub trait Float:
     }
 }
 
+/// `a * b + c` with two roundings, used where there is no hardware FMA.
+fn unfused_f64(a: f64, b: f64, c: f64) -> f64 {
+    a * b + c
+}
+
+/// `a * b + c` with two roundings, used where there is no hardware FMA.
+fn unfused_f32(a: f32, b: f32, c: f32) -> f32 {
+    a * b + c
+}
+
 impl Float for f64 {
     const ZERO: Self = 0.0;
 
@@ -79,7 +89,7 @@ impl Float for f64 {
         if cfg!(any(target_feature = "fma", target_arch = "aarch64")) {
             f64::mul_add(self, a, b)
         } else {
-            self * a + b
+            unfused_f64(self, a, b)
         }
     }
 }
@@ -100,7 +110,26 @@ impl Float for f32 {
         if cfg!(any(target_feature = "fma", target_arch = "aarch64")) {
             f32::mul_add(self, a, b)
         } else {
-            self * a + b
+            unfused_f32(self, a, b)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_unfused_fallbacks_compute_multiply_then_add() {
+        // 2*3+4 = 10 distinguishes the operators from +, -, / and swapped operands.
+        assert_eq!(unfused_f64(2.0, 3.0, 4.0), 10.0);
+        assert_eq!(unfused_f32(2.0, 3.0, 4.0), 10.0);
+        assert_eq!(unfused_f64(5.0, 0.5, -1.0), 1.5);
+    }
+
+    #[test]
+    fn mul_add_agrees_with_the_unfused_formula_on_exact_inputs() {
+        assert_eq!(<f64 as Float>::mul_add(2.0, 3.0, 4.0), 10.0);
+        assert_eq!(<f32 as Float>::mul_add(2.0, 3.0, 4.0), 10.0);
     }
 }

@@ -143,11 +143,17 @@ fn measure<T: Float>(n: usize, dir: Direction) -> Result<Plan<T>, Error> {
             }
         };
         let elapsed = time_plan(&plan, &input, &mut output)?;
-        if best.as_ref().is_none_or(|(b, _)| elapsed < *b) {
+        if is_faster(elapsed, best.as_ref().map(|(b, _)| *b)) {
             best = Some((elapsed, plan));
         }
     }
     best.map(|(_, plan)| plan).ok_or(last_error)
+}
+
+/// Whether `candidate` should replace the current best; ties keep the earlier candidate so
+/// results do not depend on timer noise between equal plans.
+fn is_faster(candidate: Duration, best: Option<Duration>) -> bool {
+    best.is_none_or(|b| candidate < b)
 }
 
 /// Best-of-[`TRIALS`] mean time of one execution.
@@ -276,6 +282,18 @@ mod tests {
         assert_eq!(
             planner.plan::<f64>(12, Direction::Forward).unwrap_err(),
             Error::InvalidStrategy
+        );
+    }
+
+    #[test]
+    fn the_first_candidate_is_always_accepted_and_only_strictly_faster_ones_replace_it() {
+        let (fast, slow) = (Duration::from_nanos(10), Duration::from_nanos(20));
+        assert!(is_faster(slow, None));
+        assert!(is_faster(fast, Some(slow)));
+        assert!(!is_faster(slow, Some(fast)));
+        assert!(
+            !is_faster(fast, Some(fast)),
+            "ties keep the earlier candidate"
         );
     }
 

@@ -244,4 +244,88 @@ mod tests {
         assert_eq!(estimate(10_007).unwrap(), Strategy::Bluestein);
         assert_eq!(estimate(7).unwrap(), Strategy::CooleyTukey(vec![7]));
     }
+
+    #[test]
+    fn rader_and_bluestein_are_candidates_only_for_primes_above_the_direct_limit() {
+        assert_eq!(candidates(7).unwrap(), vec![Strategy::CooleyTukey(vec![7])]);
+        let c11 = candidates(11).unwrap();
+        assert!(c11.contains(&Strategy::Rader) && c11.contains(&Strategy::Bluestein));
+        // A composite with a large prime factor can use Bluestein but never Rader.
+        let c22 = candidates(22).unwrap();
+        assert!(c22.contains(&Strategy::Bluestein) && !c22.contains(&Strategy::Rader));
+    }
+
+    #[test]
+    fn every_codelet_radix_is_modelled_cheaper_than_a_generic_butterfly() {
+        let generic = |p: usize| 8.0 * f64::from(u32::try_from(p).unwrap()).powi(2);
+        for p in [3, 4, 5, 7, 11, 13] {
+            assert!(butterfly_cost(p).unwrap() < generic(p), "radix {p}");
+        }
+        // Radix 2 is a single add and subtract: far below even its generic 8*p^2 = 32.
+        assert!(butterfly_cost(2).unwrap() < butterfly_cost(3).unwrap());
+        let costs: Vec<_> = [2, 3, 4, 5, 7, 11, 13]
+            .iter()
+            .map(|&p| butterfly_cost(p).unwrap())
+            .collect();
+        assert!(
+            costs.is_sorted_by(|a, b| a < b),
+            "cost grows with the radix: {costs:?}"
+        );
+    }
+
+    #[test]
+    fn stage_costs_add_up_and_scale_linearly_with_the_length() {
+        let stage = |n, r| cost(n, &Strategy::CooleyTukey(vec![r])).unwrap();
+        for (a, b) in [(2, 3), (4, 5), (3, 13)] {
+            let both = cost(60, &Strategy::CooleyTukey(vec![a, b])).unwrap();
+            assert!(
+                (both - (stage(60, a) + stage(60, b))).abs() < 1e-9,
+                "radices {a},{b}"
+            );
+            let flipped = cost(60, &Strategy::CooleyTukey(vec![b, a])).unwrap();
+            assert!(
+                (both - flipped).abs() < 1e-9,
+                "stage order does not change the model"
+            );
+        }
+        for r in [2, 3, 4, 5, 7, 13] {
+            assert!(
+                (stage(240, r) - 2.0 * stage(120, r)).abs() < 1e-9,
+                "radix {r}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stage_costs_its_butterflies_plus_twiddles_plus_a_pass_over_the_data() {
+        // n = 16, radix 4: 4 butterflies (16 flops) with 3 twiddle multiplies (6 flops each),
+        // plus 2 flops per element. Update this if the cost model is retuned on purpose.
+        let c = cost(16, &Strategy::CooleyTukey(vec![4])).unwrap();
+        assert!((c - (4.0 * (16.0 + 18.0) + 32.0)).abs() < 1e-9, "{c}");
+    }
+
+    #[test]
+    fn the_prime_length_algorithms_are_costed_by_their_inner_convolutions() {
+        let n = 97_usize;
+        let nf = f64::from(u32::try_from(n).unwrap());
+        let rader = cost(n, &Strategy::Rader).unwrap();
+        assert!(
+            (rader - (2.0 * best_cost(n - 1).unwrap() + 6.0 * (nf - 1.0) + 4.0 * nf)).abs() < 1e-9
+        );
+
+        let m = 256_usize; // smallest power of two >= 2n - 1
+        let mf = f64::from(u32::try_from(m).unwrap());
+        let bluestein = cost(n, &Strategy::Bluestein).unwrap();
+        assert!((bluestein - (2.0 * best_cost(m).unwrap() + 6.0 * mf + 12.0 * nf)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn estimate_keeps_smooth_composites_on_cooley_tukey() {
+        for n in [10, 35, 77, 143, 360, 1001] {
+            assert!(
+                matches!(estimate(n).unwrap(), Strategy::CooleyTukey(_)),
+                "n={n} should not need Rader or Bluestein"
+            );
+        }
+    }
 }
