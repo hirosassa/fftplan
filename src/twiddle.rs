@@ -1,7 +1,7 @@
 use crate::{Complex, Error, Float};
 
 /// Sign convention of the transform exponent, as in FFTW.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Direction {
     /// `exp(-2πi jk/n)`
     Forward,

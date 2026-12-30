@@ -10,6 +10,8 @@ pub enum Error {
     LengthMismatch { expected: usize, actual: usize },
     /// An integer computation overflowed (e.g. a size too large to address).
     Overflow,
+    /// A strategy or wisdom string is malformed or does not fit the transform.
+    InvalidStrategy,
 }
 
 impl fmt::Display for Error {
@@ -23,6 +25,7 @@ impl fmt::Display for Error {
                 )
             }
             Self::Overflow => write!(f, "integer overflow while sizing a transform"),
+            Self::InvalidStrategy => write!(f, "invalid or inapplicable planning strategy"),
         }
     }
 }

@@ -15,15 +15,27 @@ pub(crate) struct CooleyTukey<T> {
 }
 
 impl<T: Float> CooleyTukey<T> {
-    /// Plans a transform of length `n`.
+    /// Plans with an explicit stage order; each radix must be `>= 2` and they must multiply to `n`.
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidLength`] if `n == 0`, [`Error::Overflow`] if `n` is too
-    /// large to build twiddles for.
-    pub(crate) fn new(n: usize, dir: Direction) -> Result<Self, Error> {
+    /// [`Error::InvalidLength`] for `n == 0`, [`Error::InvalidStrategy`] if the
+    /// radices do not multiply to `n`.
+    pub(crate) fn with_radices(
+        n: usize,
+        dir: Direction,
+        factors: Vec<usize>,
+    ) -> Result<Self, Error> {
         if n == 0 {
             return Err(Error::InvalidLength);
+        }
+        let product =
+            factors.iter().try_fold(
+                1_usize,
+                |acc, &f| if f >= 2 { acc.checked_mul(f) } else { None },
+            );
+        if product != Some(n) {
+            return Err(Error::InvalidStrategy);
         }
         let twiddles = (0..n)
             .map(|j| twiddle(j, n, dir))
@@ -31,7 +43,7 @@ impl<T: Float> CooleyTukey<T> {
         Ok(Self {
             n,
             dir,
-            factors: radices(factorize(n)?),
+            factors,
             twiddles,
         })
     }
@@ -135,7 +147,7 @@ impl<T: Float> CooleyTukey<T> {
 }
 
 /// Merges pairs of factors 2 into radix-4 stages (fewer passes, cheaper butterflies).
-fn radices(primes: Vec<usize>) -> Vec<usize> {
+pub(crate) fn radices(primes: Vec<usize>) -> Vec<usize> {
     let twos = primes.iter().filter(|&&p| p == 2).count();
     let fours = twos.checked_div(2).unwrap_or(0);
     let leftover_two = twos.checked_rem(2).unwrap_or(0);
@@ -186,16 +198,17 @@ mod tests {
             .fold(0.0, f64::max)
     }
 
+    fn plan<T: Float>(n: usize, dir: Direction) -> Result<CooleyTukey<T>, Error> {
+        CooleyTukey::with_radices(n, dir, radices(factorize(n)?))
+    }
+
     #[test]
     fn matches_reference_for_all_small_lengths_both_directions() {
         for n in 1..=130 {
             for dir in [Direction::Forward, Direction::Backward] {
                 let input = signal(n);
                 let mut out = vec![Complex::ZERO; n];
-                CooleyTukey::new(n, dir)
-                    .unwrap()
-                    .execute(&input, &mut out)
-                    .unwrap();
+                plan(n, dir).unwrap().execute(&input, &mut out).unwrap();
                 let expected = reference::dft(&input, dir).unwrap();
                 assert!(max_err(&out, &expected) < 1e-8, "n={n} dir={dir:?}");
             }
@@ -207,7 +220,7 @@ mod tests {
         for n in [210, 256, 343, 360, 509] {
             let input = signal(n);
             let mut out = vec![Complex::ZERO; n];
-            CooleyTukey::new(n, Direction::Forward)
+            plan(n, Direction::Forward)
                 .unwrap()
                 .execute(&input, &mut out)
                 .unwrap();
@@ -224,7 +237,7 @@ mod tests {
             .map(|c| Complex::new(f32::from_f64(c.re), f32::from_f64(c.im)))
             .collect();
         let mut out = vec![Complex::ZERO; n];
-        CooleyTukey::new(n, Direction::Forward)
+        plan(n, Direction::Forward)
             .unwrap()
             .execute(&input, &mut out)
             .unwrap();
@@ -251,11 +264,11 @@ mod tests {
         let input = signal(n);
         let mut freq = vec![Complex::ZERO; n];
         let mut back = vec![Complex::ZERO; n];
-        CooleyTukey::new(n, Direction::Forward)
+        plan(n, Direction::Forward)
             .unwrap()
             .execute(&input, &mut freq)
             .unwrap();
-        CooleyTukey::new(n, Direction::Backward)
+        plan(n, Direction::Backward)
             .unwrap()
             .execute(&freq, &mut back)
             .unwrap();
@@ -270,7 +283,7 @@ mod tests {
     #[test]
     fn zero_length_is_rejected() {
         assert_eq!(
-            CooleyTukey::<f64>::new(0, Direction::Forward).unwrap_err(),
+            plan::<f64>(0, Direction::Forward).unwrap_err(),
             Error::InvalidLength
         );
     }

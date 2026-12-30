@@ -3,11 +3,8 @@
 use crate::bluestein::Bluestein;
 use crate::ct::{CooleyTukey, factorize};
 use crate::rader::Rader;
+use crate::strategy::{self, Strategy};
 use crate::{Complex, Direction, Error, Float};
-
-/// Largest prime factor that the Cooley–Tukey kernel handles directly; its
-/// generic butterfly is `O(p²)`, so larger primes use Rader or Bluestein.
-const MAX_DIRECT_RADIX: usize = 13;
 
 #[derive(Debug, Clone)]
 enum Kernel<T> {
@@ -23,11 +20,14 @@ enum Kernel<T> {
 #[derive(Debug, Clone)]
 pub struct Plan<T> {
     n: usize,
+    strategy: Strategy,
     kernel: Kernel<T>,
 }
 
 impl<T: Float> Plan<T> {
-    /// Plans a transform of length `n`, choosing the kernel from its factorisation.
+    /// Plans a transform of length `n`, picking the strategy with the lowest
+    /// estimated cost (FFTW's `FFTW_ESTIMATE`). Use [`crate::Planner`] to
+    /// measure instead.
     ///
     /// # Errors
     ///
@@ -37,33 +37,43 @@ impl<T: Float> Plan<T> {
         if n == 0 {
             return Err(Error::InvalidLength);
         }
-        let factors = factorize(n)?;
-        let kernel = if factors.last().is_none_or(|&p| p <= MAX_DIRECT_RADIX) {
-            Kernel::CooleyTukey(CooleyTukey::new(n, dir)?)
-        } else if factors.len() == 1 && is_smooth(n.saturating_sub(1))? {
-            Kernel::Rader(Box::new(Rader::new(n, dir)?))
-        } else {
-            Kernel::Bluestein(Box::new(Bluestein::new(n, dir)?))
+        Self::with_strategy(n, dir, &strategy::estimate(n)?)
+    }
+
+    /// Plans a transform of length `n` with an explicit strategy.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidStrategy`] if `strategy` does not apply to `n` (radices
+    /// that do not multiply to `n`, or Rader on a composite length).
+    pub fn with_strategy(n: usize, dir: Direction, strategy: &Strategy) -> Result<Self, Error> {
+        if n == 0 {
+            return Err(Error::InvalidLength);
+        }
+        let kernel = match strategy {
+            Strategy::CooleyTukey(radices) => {
+                Kernel::CooleyTukey(CooleyTukey::with_radices(n, dir, radices.clone())?)
+            }
+            Strategy::Rader => {
+                let is_odd_prime = factorize(n)? == [n] && n > 2;
+                if !is_odd_prime {
+                    return Err(Error::InvalidStrategy);
+                }
+                Kernel::Rader(Box::new(Rader::new(n, dir)?))
+            }
+            Strategy::Bluestein => Kernel::Bluestein(Box::new(Bluestein::new(n, dir)?)),
         };
-        Ok(Self { n, kernel })
-    }
-
-    /// Plans with Bluestein's algorithm regardless of size (exposed for tests).
-    #[cfg(test)]
-    fn bluestein(n: usize, dir: Direction) -> Result<Self, Error> {
         Ok(Self {
             n,
-            kernel: Kernel::Bluestein(Box::new(Bluestein::new(n, dir)?)),
+            strategy: strategy.clone(),
+            kernel,
         })
     }
 
-    /// Plans with Rader's algorithm; `n` must be an odd prime (exposed for tests).
-    #[cfg(test)]
-    fn rader(n: usize, dir: Direction) -> Result<Self, Error> {
-        Ok(Self {
-            n,
-            kernel: Kernel::Rader(Box::new(Rader::new(n, dir)?)),
-        })
+    /// The strategy this plan was built with.
+    #[must_use]
+    pub fn strategy(&self) -> &Strategy {
+        &self.strategy
     }
 
     /// Transform length.
@@ -98,11 +108,6 @@ impl<T: Float> Plan<T> {
             Kernel::Bluestein(k) => k.execute(input, output),
         }
     }
-}
-
-/// Whether every prime factor of `n` is handled by the direct kernel.
-fn is_smooth(n: usize) -> Result<bool, Error> {
-    Ok(factorize(n)?.last().is_none_or(|&p| p <= MAX_DIRECT_RADIX))
 }
 
 #[cfg(test)]
@@ -145,24 +150,60 @@ mod tests {
     }
 
     #[test]
-    fn selection_picks_expected_kernels() {
-        let kind = |n| match Plan::<f64>::new(n, Direction::Forward).unwrap().kernel {
-            Kernel::CooleyTukey(_) => "ct",
-            Kernel::Rader(_) => "rader",
-            Kernel::Bluestein(_) => "bluestein",
+    fn default_selection_uses_the_estimated_strategy() {
+        let strategy = |n| {
+            Plan::<f64>::new(n, Direction::Forward)
+                .unwrap()
+                .strategy()
+                .clone()
         };
-        assert_eq!(kind(360), "ct");
-        assert_eq!(kind(13), "ct");
-        assert_eq!(kind(17), "rader"); // 16 is smooth
-        assert_eq!(kind(47), "bluestein"); // 46 = 2·23
-        assert_eq!(kind(2 * 17), "bluestein"); // composite with a large prime
+        assert_eq!(strategy(360), Strategy::CooleyTukey(vec![4, 2, 3, 3, 5]));
+        assert_eq!(strategy(7), Strategy::CooleyTukey(vec![7]));
+        assert_eq!(strategy(13), Strategy::Rader);
+        assert_eq!(strategy(10_007), Strategy::Bluestein);
+    }
+
+    #[test]
+    fn inapplicable_strategies_are_rejected() {
+        let dir = Direction::Forward;
+        assert_eq!(
+            Plan::<f64>::with_strategy(12, dir, &Strategy::CooleyTukey(vec![2, 3])).unwrap_err(),
+            Error::InvalidStrategy
+        );
+        assert_eq!(
+            Plan::<f64>::with_strategy(12, dir, &Strategy::CooleyTukey(vec![1, 12])).unwrap_err(),
+            Error::InvalidStrategy
+        );
+        assert_eq!(
+            Plan::<f64>::with_strategy(12, dir, &Strategy::Rader).unwrap_err(),
+            Error::InvalidStrategy
+        );
+        assert_eq!(
+            Plan::<f64>::with_strategy(2, dir, &Strategy::Rader).unwrap_err(),
+            Error::InvalidStrategy
+        );
+    }
+
+    #[test]
+    fn every_candidate_strategy_computes_the_same_transform() {
+        for n in [1, 12, 30, 64, 97, 210] {
+            for strategy in crate::strategy::candidates(n).unwrap() {
+                let plan = Plan::with_strategy(n, Direction::Forward, &strategy).unwrap();
+                check(&plan, n, Direction::Forward, 1e-7);
+            }
+        }
     }
 
     #[test]
     fn rader_matches_reference_for_primes() {
         for n in [3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 97, 101, 257] {
             for dir in [Direction::Forward, Direction::Backward] {
-                check(&Plan::rader(n, dir).unwrap(), n, dir, 1e-8);
+                check(
+                    &Plan::with_strategy(n, dir, &Strategy::Rader).unwrap(),
+                    n,
+                    dir,
+                    1e-8,
+                );
             }
         }
     }
@@ -171,7 +212,12 @@ mod tests {
     fn bluestein_matches_reference_for_arbitrary_lengths() {
         for n in [1, 2, 3, 7, 12, 30, 47, 100, 211, 509, 1000] {
             for dir in [Direction::Forward, Direction::Backward] {
-                check(&Plan::bluestein(n, dir).unwrap(), n, dir, 1e-7);
+                check(
+                    &Plan::with_strategy(n, dir, &Strategy::Bluestein).unwrap(),
+                    n,
+                    dir,
+                    1e-7,
+                );
             }
         }
     }
