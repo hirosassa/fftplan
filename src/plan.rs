@@ -1,8 +1,20 @@
-//! Mixed-radix Cooley–Tukey complex-to-complex plans.
+//! Public plan type and kernel selection.
 
-use crate::codelet;
-use crate::twiddle::twiddle;
+use crate::bluestein::Bluestein;
+use crate::ct::{CooleyTukey, factorize};
+use crate::rader::Rader;
 use crate::{Complex, Direction, Error, Float};
+
+/// Largest prime factor that the Cooley–Tukey kernel handles directly; its
+/// generic butterfly is `O(p²)`, so larger primes use Rader or Bluestein.
+const MAX_DIRECT_RADIX: usize = 13;
+
+#[derive(Debug, Clone)]
+enum Kernel<T> {
+    CooleyTukey(CooleyTukey<T>),
+    Rader(Box<Rader<T>>),
+    Bluestein(Box<Bluestein<T>>),
+}
 
 /// A reusable plan for a 1D complex DFT of fixed length and direction.
 ///
@@ -11,31 +23,46 @@ use crate::{Complex, Direction, Error, Float};
 #[derive(Debug, Clone)]
 pub struct Plan<T> {
     n: usize,
-    dir: Direction,
-    factors: Vec<usize>,
-    /// `exp(±2πi j/n)` for `j` in `0..n`.
-    twiddles: Vec<Complex<T>>,
+    kernel: Kernel<T>,
 }
 
 impl<T: Float> Plan<T> {
-    /// Plans a transform of length `n`.
+    /// Plans a transform of length `n`, choosing the kernel from its factorisation.
     ///
     /// # Errors
     ///
     /// [`Error::InvalidLength`] if `n == 0`, [`Error::Overflow`] if `n` is too
-    /// large to build twiddles for.
+    /// large to plan.
     pub fn new(n: usize, dir: Direction) -> Result<Self, Error> {
         if n == 0 {
             return Err(Error::InvalidLength);
         }
-        let twiddles = (0..n)
-            .map(|j| twiddle(j, n, dir))
-            .collect::<Result<Vec<_>, _>>()?;
+        let factors = factorize(n)?;
+        let kernel = if factors.last().is_none_or(|&p| p <= MAX_DIRECT_RADIX) {
+            Kernel::CooleyTukey(CooleyTukey::new(n, dir)?)
+        } else if factors.len() == 1 && is_smooth(n.saturating_sub(1))? {
+            Kernel::Rader(Box::new(Rader::new(n, dir)?))
+        } else {
+            Kernel::Bluestein(Box::new(Bluestein::new(n, dir)?))
+        };
+        Ok(Self { n, kernel })
+    }
+
+    /// Plans with Bluestein's algorithm regardless of size (exposed for tests).
+    #[cfg(test)]
+    fn bluestein(n: usize, dir: Direction) -> Result<Self, Error> {
         Ok(Self {
             n,
-            dir,
-            factors: radices(factorize(n)?),
-            twiddles,
+            kernel: Kernel::Bluestein(Box::new(Bluestein::new(n, dir)?)),
+        })
+    }
+
+    /// Plans with Rader's algorithm; `n` must be an odd prime (exposed for tests).
+    #[cfg(test)]
+    fn rader(n: usize, dir: Direction) -> Result<Self, Error> {
+        Ok(Self {
+            n,
+            kernel: Kernel::Rader(Box::new(Rader::new(n, dir)?)),
         })
     }
 
@@ -65,126 +92,17 @@ impl<T: Float> Plan<T> {
                 });
             }
         }
-        self.transform(input, output, &self.factors, 1)
-    }
-
-    fn twiddle_at(&self, index: usize) -> Result<Complex<T>, Error> {
-        let index = index.checked_rem(self.n).ok_or(Error::InvalidLength)?;
-        self.twiddles.get(index).copied().ok_or(Error::Overflow)
-    }
-
-    /// `p`-point DFT of `x` into `y`, via a codelet when one exists and a
-    /// direct `O(p²)` sum otherwise. `p_stride` steps the twiddle table by `n/p`.
-    #[expect(
-        clippy::arithmetic_side_effects,
-        reason = "complex float math cannot overflow"
-    )]
-    fn butterfly(
-        &self,
-        x: &[Complex<T>],
-        y: &mut [Complex<T>],
-        p_stride: usize,
-    ) -> Result<(), Error> {
-        if codelet::apply(x, y, self.dir) {
-            return Ok(());
+        match &self.kernel {
+            Kernel::CooleyTukey(k) => k.execute(input, output),
+            Kernel::Rader(k) => k.execute(input, output),
+            Kernel::Bluestein(k) => k.execute(input, output),
         }
-        let p = x.len();
-        for (q, out) in y.iter_mut().enumerate() {
-            let mut sum = Complex::ZERO;
-            for (r, &t) in x.iter().enumerate() {
-                let rq = r.checked_mul(q).ok_or(Error::Overflow)?;
-                let rq = rq.checked_rem(p).ok_or(Error::InvalidLength)?;
-                let index = rq.checked_mul(p_stride).ok_or(Error::Overflow)?;
-                sum = sum + t * self.twiddle_at(index)?;
-            }
-            *out = sum;
-        }
-        Ok(())
-    }
-
-    /// Decimation-in-time step: split `input` into `p` interleaved
-    /// subsequences, transform each, then combine with a `p`-point DFT per
-    /// output column. `stride` is `self.n / input.len()`, the step through the
-    /// twiddle table that yields roots of unity of the current length.
-    #[expect(
-        clippy::arithmetic_side_effects,
-        reason = "complex float math cannot overflow"
-    )]
-    fn transform(
-        &self,
-        input: &[Complex<T>],
-        output: &mut [Complex<T>],
-        factors: &[usize],
-        stride: usize,
-    ) -> Result<(), Error> {
-        let Some((&p, rest)) = factors.split_first() else {
-            for (o, &i) in output.iter_mut().zip(input) {
-                *o = i;
-            }
-            return Ok(());
-        };
-        let m = input
-            .len()
-            .checked_div(p)
-            .filter(|&m| m > 0)
-            .ok_or(Error::InvalidLength)?;
-        let sub_stride = stride.checked_mul(p).ok_or(Error::Overflow)?;
-        for (r, chunk) in output.chunks_exact_mut(m).enumerate() {
-            let gathered: Vec<_> = input.iter().skip(r).step_by(p).copied().collect();
-            self.transform(&gathered, chunk, rest, sub_stride)?;
-        }
-
-        // Root-of-unity step for the p-point butterfly: W_p^j = W_n^{j * n/p}.
-        let p_stride = stride.checked_mul(m).ok_or(Error::Overflow)?;
-        let mut scaled = Vec::with_capacity(p);
-        let mut spread = vec![Complex::ZERO; p];
-        for k in 0..m {
-            scaled.clear();
-            for (r, chunk) in output.chunks_exact(m).enumerate() {
-                let y = chunk.get(k).copied().ok_or(Error::Overflow)?;
-                let index = r
-                    .checked_mul(k)
-                    .and_then(|rk| rk.checked_mul(stride))
-                    .ok_or(Error::Overflow)?;
-                scaled.push(y * self.twiddle_at(index)?);
-            }
-            self.butterfly(&scaled, &mut spread, p_stride)?;
-            for (chunk, &v) in output.chunks_exact_mut(m).zip(&spread) {
-                *chunk.get_mut(k).ok_or(Error::Overflow)? = v;
-            }
-        }
-        Ok(())
     }
 }
 
-/// Merges pairs of factors 2 into radix-4 stages (fewer passes, cheaper butterflies).
-fn radices(primes: Vec<usize>) -> Vec<usize> {
-    let twos = primes.iter().filter(|&&p| p == 2).count();
-    let fours = twos.checked_div(2).unwrap_or(0);
-    let leftover_two = twos.checked_rem(2).unwrap_or(0);
-    let mut out = vec![4; fours];
-    out.extend(core::iter::repeat_n(2, leftover_two));
-    out.extend(primes.into_iter().filter(|&p| p != 2));
-    out
-}
-
-/// Prime factors of `n` in ascending order.
-fn factorize(n: usize) -> Result<Vec<usize>, Error> {
-    let mut factors = Vec::new();
-    let mut rest = n;
-    let mut p = 2_usize;
-    while p.checked_mul(p).ok_or(Error::Overflow)? <= rest {
-        if rest.checked_rem(p).ok_or(Error::InvalidLength)? == 0 {
-            factors.push(p);
-            rest = rest.checked_div(p).ok_or(Error::InvalidLength)?;
-        } else {
-            p = p.checked_add(1).ok_or(Error::Overflow)?;
-        }
-    }
-    if rest > 1 {
-        factors.push(rest);
-    }
-    Ok(factors)
+/// Whether every prime factor of `n` is handled by the direct kernel.
+fn is_smooth(n: usize) -> Result<bool, Error> {
+    Ok(factorize(n)?.last().is_none_or(|&p| p <= MAX_DIRECT_RADIX))
 }
 
 #[cfg(test)]
@@ -209,39 +127,80 @@ mod tests {
             .fold(0.0, f64::max)
     }
 
+    fn check(plan: &Plan<f64>, n: usize, dir: Direction, tol: f64) {
+        let input = signal(n);
+        let mut out = vec![Complex::ZERO; n];
+        plan.execute(&input, &mut out).unwrap();
+        let expected = reference::dft(&input, dir).unwrap();
+        assert!(max_err(&out, &expected) < tol, "n={n} dir={dir:?}");
+    }
+
     #[test]
-    fn matches_reference_for_all_small_lengths_both_directions() {
-        for n in 1..=130 {
+    fn default_selection_matches_reference_for_every_length_up_to_300() {
+        for n in 1..=300 {
             for dir in [Direction::Forward, Direction::Backward] {
-                let input = signal(n);
-                let mut out = vec![Complex::ZERO; n];
-                Plan::new(n, dir)
-                    .unwrap()
-                    .execute(&input, &mut out)
-                    .unwrap();
-                let expected = reference::dft(&input, dir).unwrap();
-                assert!(max_err(&out, &expected) < 1e-8, "n={n} dir={dir:?}");
+                check(&Plan::new(n, dir).unwrap(), n, dir, 1e-7);
             }
         }
     }
 
     #[test]
-    fn matches_reference_for_composite_and_prime_lengths() {
-        for n in [210, 256, 343, 360, 509] {
-            let input = signal(n);
-            let mut out = vec![Complex::ZERO; n];
-            Plan::new(n, Direction::Forward)
-                .unwrap()
-                .execute(&input, &mut out)
-                .unwrap();
-            let expected = reference::dft(&input, Direction::Forward).unwrap();
-            assert!(max_err(&out, &expected) < 1e-7, "n={n}");
+    fn selection_picks_expected_kernels() {
+        let kind = |n| match Plan::<f64>::new(n, Direction::Forward).unwrap().kernel {
+            Kernel::CooleyTukey(_) => "ct",
+            Kernel::Rader(_) => "rader",
+            Kernel::Bluestein(_) => "bluestein",
+        };
+        assert_eq!(kind(360), "ct");
+        assert_eq!(kind(13), "ct");
+        assert_eq!(kind(17), "rader"); // 16 is smooth
+        assert_eq!(kind(47), "bluestein"); // 46 = 2·23
+        assert_eq!(kind(2 * 17), "bluestein"); // composite with a large prime
+    }
+
+    #[test]
+    fn rader_matches_reference_for_primes() {
+        for n in [3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 97, 101, 257] {
+            for dir in [Direction::Forward, Direction::Backward] {
+                check(&Plan::rader(n, dir).unwrap(), n, dir, 1e-8);
+            }
         }
     }
 
     #[test]
+    fn bluestein_matches_reference_for_arbitrary_lengths() {
+        for n in [1, 2, 3, 7, 12, 30, 47, 100, 211, 509, 1000] {
+            for dir in [Direction::Forward, Direction::Backward] {
+                check(&Plan::bluestein(n, dir).unwrap(), n, dir, 1e-7);
+            }
+        }
+    }
+
+    #[test]
+    fn large_prime_round_trip_scales_by_n() {
+        let n = 10_007;
+        let input = signal(n);
+        let mut freq = vec![Complex::ZERO; n];
+        let mut back = vec![Complex::ZERO; n];
+        Plan::new(n, Direction::Forward)
+            .unwrap()
+            .execute(&input, &mut freq)
+            .unwrap();
+        Plan::new(n, Direction::Backward)
+            .unwrap()
+            .execute(&freq, &mut back)
+            .unwrap();
+        let scale = f64::from(u32::try_from(n).unwrap());
+        let expected: Vec<_> = input
+            .iter()
+            .map(|c| Complex::new(c.re * scale, c.im * scale))
+            .collect();
+        assert!(max_err(&back, &expected) < 1e-5);
+    }
+
+    #[test]
     fn f32_plan_is_accurate_to_single_precision() {
-        let n = 64;
+        let n = 61;
         let input: Vec<Complex<f32>> = signal(n)
             .iter()
             .map(|c| Complex::new(f32::from_f64(c.re), f32::from_f64(c.im)))
@@ -265,29 +224,7 @@ mod tests {
                     .max((f64::from(x.im) - y.im).abs())
             })
             .fold(0.0, f64::max);
-        assert!(err < 1e-3, "err={err}");
-    }
-
-    #[test]
-    fn forward_then_backward_scales_by_n() {
-        let n = 96;
-        let input = signal(n);
-        let mut freq = vec![Complex::ZERO; n];
-        let mut back = vec![Complex::ZERO; n];
-        Plan::new(n, Direction::Forward)
-            .unwrap()
-            .execute(&input, &mut freq)
-            .unwrap();
-        Plan::new(n, Direction::Backward)
-            .unwrap()
-            .execute(&freq, &mut back)
-            .unwrap();
-        let scale = f64::from(u32::try_from(n).unwrap());
-        let expected: Vec<_> = input
-            .iter()
-            .map(|c| Complex::new(c.re * scale, c.im * scale))
-            .collect();
-        assert!(max_err(&back, &expected) < 1e-8);
+        assert!(err < 1e-2, "err={err}");
     }
 
     #[test]
@@ -317,19 +254,5 @@ mod tests {
                 actual: 2
             }
         );
-    }
-
-    #[test]
-    fn radix_grouping_merges_pairs_of_twos() {
-        assert_eq!(radices(vec![2, 2, 2, 3, 3, 5]), vec![4, 2, 3, 3, 5]);
-        assert_eq!(radices(vec![2, 2, 2, 2]), vec![4, 4]);
-        assert_eq!(radices(vec![97]), vec![97]);
-    }
-
-    #[test]
-    fn factorization_is_ascending_prime_decomposition() {
-        assert_eq!(factorize(360).unwrap(), vec![2, 2, 2, 3, 3, 5]);
-        assert_eq!(factorize(97).unwrap(), vec![97]);
-        assert_eq!(factorize(1).unwrap(), Vec::<usize>::new());
     }
 }

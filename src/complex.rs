@@ -23,6 +23,13 @@ impl<T: Float> Complex<T> {
         Self::new(self.re * k, self.im * k)
     }
 
+    /// Complex conjugate.
+    #[must_use]
+    #[expect(clippy::arithmetic_side_effects, reason = "float math cannot overflow")]
+    pub fn conj(self) -> Self {
+        Self::new(self.re, -self.im)
+    }
+
     /// Multiplies by `i` (a quarter turn, no multiplications).
     #[must_use]
     #[expect(clippy::arithmetic_side_effects, reason = "float math cannot overflow")]
