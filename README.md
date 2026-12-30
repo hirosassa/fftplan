@@ -36,23 +36,20 @@ The minimum supported Rust version is 1.85.
 ```rust
 use fftplan::{Complex, Direction, Plan};
 
-# fn main() -> Result<(), Box<dyn std::error::Error>> {
 let n = 8;
-let forward = Plan::<f64>::new(n, Direction::Forward)?;
-let backward = Plan::<f64>::new(n, Direction::Backward)?;
+let forward = Plan::<f64>::new(n, Direction::Forward).unwrap();
+let backward = Plan::<f64>::new(n, Direction::Backward).unwrap();
 
 let signal: Vec<Complex<f64>> = (0..n).map(|i| Complex::new(i as f64, 0.0)).collect();
 let mut spectrum = vec![Complex::ZERO; n];
-forward.execute(&signal, &mut spectrum)?;
+forward.execute(&signal, &mut spectrum).unwrap();
 
 // Neither direction normalises, so divide by n after a round trip.
 let mut recovered = vec![Complex::ZERO; n];
-backward.execute(&spectrum, &mut recovered)?;
+backward.execute(&spectrum, &mut recovered).unwrap();
 for (x, y) in signal.iter().zip(&recovered) {
     assert!((x.re - y.re / n as f64).abs() < 1e-12);
 }
-# Ok(())
-# }
 ```
 
 ### Reusing scratch space in a loop
@@ -62,18 +59,15 @@ for (x, y) in signal.iter().zip(&recovered) {
 ```rust
 use fftplan::{Complex, Direction, Plan};
 
-# fn main() -> Result<(), Box<dyn std::error::Error>> {
-let plan = Plan::<f32>::new(1024, Direction::Forward)?;
+let plan = Plan::<f32>::new(1024, Direction::Forward).unwrap();
 let mut scratch = vec![Complex::ZERO; plan.scratch_len()];
 let mut input = vec![Complex::new(1.0, 0.0); 1024];
 let mut output = vec![Complex::ZERO; 1024];
 
 for frame in 0..4 {
     input[0] = Complex::new(frame as f32, 0.0);
-    plan.execute_with_scratch(&input, &mut output, &mut scratch)?;
+    plan.execute_with_scratch(&input, &mut output, &mut scratch).unwrap();
 }
-# Ok(())
-# }
 ```
 
 ### Measured planning and wisdom
@@ -84,19 +78,16 @@ result so a later run can skip the measurement:
 ```rust
 use fftplan::{Direction, Planner, PlannerFlags};
 
-# fn main() -> Result<(), Box<dyn std::error::Error>> {
 let mut planner = Planner::new(PlannerFlags::Measure);
-let plan = planner.plan::<f64>(1001, Direction::Forward)?;
+let plan = planner.plan::<f64>(1001, Direction::Forward).unwrap();
 println!("chose {}", plan.strategy());
 
 let wisdom = planner.export_wisdom(); // persist this string however you like
 
 let mut later = Planner::new(PlannerFlags::Estimate);
-later.import_wisdom(&wisdom)?;
-let same = later.plan::<f64>(1001, Direction::Forward)?;
+later.import_wisdom(&wisdom).unwrap();
+let same = later.plan::<f64>(1001, Direction::Forward).unwrap();
 assert_eq!(plan.strategy(), same.strategy());
-# Ok(())
-# }
 ```
 
 ### Real input
@@ -107,18 +98,15 @@ computed:
 ```rust
 use fftplan::{C2rPlan, Complex, R2cPlan};
 
-# fn main() -> Result<(), Box<dyn std::error::Error>> {
 let n = 10;
 let x: Vec<f64> = (0..n).map(|i| (i as f64 * 0.7).sin()).collect();
 
 let mut spectrum = vec![Complex::ZERO; n / 2 + 1];
-R2cPlan::<f64>::new(n)?.execute(&x, &mut spectrum)?;
+R2cPlan::<f64>::new(n).unwrap().execute(&x, &mut spectrum).unwrap();
 
 let mut back = vec![0.0; n];
-C2rPlan::<f64>::new(n)?.execute(&spectrum, &mut back)?;
+C2rPlan::<f64>::new(n).unwrap().execute(&spectrum, &mut back).unwrap();
 assert!((back[3] / n as f64 - x[3]).abs() < 1e-12);
-# Ok(())
-# }
 ```
 
 ### Multi-dimensional data
@@ -126,14 +114,11 @@ assert!((back[3] / n as f64 - x[3]).abs() < 1e-12);
 ```rust
 use fftplan::{Complex, Direction, PlanNd};
 
-# fn main() -> Result<(), Box<dyn std::error::Error>> {
 // Row-major 4 x 6 array; the last dimension is contiguous.
-let plan = PlanNd::<f64>::new(&[4, 6], Direction::Forward)?;
+let plan = PlanNd::<f64>::new(&[4, 6], Direction::Forward).unwrap();
 let mut data = vec![Complex::new(1.0, 0.0); 24];
-plan.execute_inplace(&mut data)?; // or execute_inplace_parallel(&mut data, 4)
+plan.execute_inplace(&mut data).unwrap(); // or execute_inplace_parallel(&mut data, 4)
 assert!((data[0].re - 24.0).abs() < 1e-12); // DC bin of a constant signal
-# Ok(())
-# }
 ```
 
 ### Cosine and sine transforms
@@ -141,13 +126,10 @@ assert!((data[0].re - 24.0).abs() < 1e-12); // DC bin of a constant signal
 ```rust
 use fftplan::{R2rKind, R2rPlan};
 
-# fn main() -> Result<(), Box<dyn std::error::Error>> {
 let x = [1.0_f64, 2.0, 3.0, 4.0];
 let mut y = [0.0; 4];
-R2rPlan::<f64>::new(4, R2rKind::Redft10)?.execute(&x, &mut y)?; // DCT-II
+R2rPlan::<f64>::new(4, R2rKind::Redft10).unwrap().execute(&x, &mut y).unwrap(); // DCT-II
 assert!((y[0] - 20.0).abs() < 1e-12); // 2 * sum(x)
-# Ok(())
-# }
 ```
 
 ## Benchmarks
