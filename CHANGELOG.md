@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-31
+
+### Fixed
+- docs.rs build: the README's `LICENSE` links are now absolute URLs, so the README included as crate documentation no longer fails rustdoc's `-D warnings` with `unresolved link to LICENSE`
+
 ## [0.1.0] - 2026-12-31
 
 ### Added
@@ -18,5 +23,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `f64x2` SIMD codelets for radices 5, 7, 11 and 13 through the safe `wide` crate; this crate contains no `unsafe`
 - Benchmarks against `rustfft` (`cargo bench --bench c2c`, `--bench c2c_f32`)
 
-[Unreleased]: https://github.com/hirosassa/fftplan/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/hirosassa/fftplan/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/hirosassa/fftplan/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/hirosassa/fftplan/releases/tag/v0.1.0
