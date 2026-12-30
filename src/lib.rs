@@ -1,5 +1,6 @@
 //! Pure Rust FFT library with an FFTW-style planner and codelets.
 
+mod codelet;
 mod complex;
 mod error;
 mod float;

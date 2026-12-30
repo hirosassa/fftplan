@@ -1,5 +1,6 @@
 //! Mixed-radix Cooley–Tukey complex-to-complex plans.
 
+use crate::codelet;
 use crate::twiddle::twiddle;
 use crate::{Complex, Direction, Error, Float};
 
@@ -10,6 +11,7 @@ use crate::{Complex, Direction, Error, Float};
 #[derive(Debug, Clone)]
 pub struct Plan<T> {
     n: usize,
+    dir: Direction,
     factors: Vec<usize>,
     /// `exp(±2πi j/n)` for `j` in `0..n`.
     twiddles: Vec<Complex<T>>,
@@ -31,7 +33,8 @@ impl<T: Float> Plan<T> {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             n,
-            factors: factorize(n)?,
+            dir,
+            factors: radices(factorize(n)?),
             twiddles,
         })
     }
@@ -70,6 +73,35 @@ impl<T: Float> Plan<T> {
         self.twiddles.get(index).copied().ok_or(Error::Overflow)
     }
 
+    /// `p`-point DFT of `x` into `y`, via a codelet when one exists and a
+    /// direct `O(p²)` sum otherwise. `p_stride` steps the twiddle table by `n/p`.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "complex float math cannot overflow"
+    )]
+    fn butterfly(
+        &self,
+        x: &[Complex<T>],
+        y: &mut [Complex<T>],
+        p_stride: usize,
+    ) -> Result<(), Error> {
+        if codelet::apply(x, y, self.dir) {
+            return Ok(());
+        }
+        let p = x.len();
+        for (q, out) in y.iter_mut().enumerate() {
+            let mut sum = Complex::ZERO;
+            for (r, &t) in x.iter().enumerate() {
+                let rq = r.checked_mul(q).ok_or(Error::Overflow)?;
+                let rq = rq.checked_rem(p).ok_or(Error::InvalidLength)?;
+                let index = rq.checked_mul(p_stride).ok_or(Error::Overflow)?;
+                sum = sum + t * self.twiddle_at(index)?;
+            }
+            *out = sum;
+        }
+        Ok(())
+    }
+
     /// Decimation-in-time step: split `input` into `p` interleaved
     /// subsequences, transform each, then combine with a `p`-point DFT per
     /// output column. `stride` is `self.n / input.len()`, the step through the
@@ -105,6 +137,7 @@ impl<T: Float> Plan<T> {
         // Root-of-unity step for the p-point butterfly: W_p^j = W_n^{j * n/p}.
         let p_stride = stride.checked_mul(m).ok_or(Error::Overflow)?;
         let mut scaled = Vec::with_capacity(p);
+        let mut spread = vec![Complex::ZERO; p];
         for k in 0..m {
             scaled.clear();
             for (r, chunk) in output.chunks_exact(m).enumerate() {
@@ -115,19 +148,24 @@ impl<T: Float> Plan<T> {
                     .ok_or(Error::Overflow)?;
                 scaled.push(y * self.twiddle_at(index)?);
             }
-            for (q, chunk) in output.chunks_exact_mut(m).enumerate() {
-                let mut sum = Complex::ZERO;
-                for (r, &t) in scaled.iter().enumerate() {
-                    let rq = r.checked_mul(q).ok_or(Error::Overflow)?;
-                    let rq = rq.checked_rem(p).ok_or(Error::InvalidLength)?;
-                    let index = rq.checked_mul(p_stride).ok_or(Error::Overflow)?;
-                    sum = sum + t * self.twiddle_at(index)?;
-                }
-                *chunk.get_mut(k).ok_or(Error::Overflow)? = sum;
+            self.butterfly(&scaled, &mut spread, p_stride)?;
+            for (chunk, &v) in output.chunks_exact_mut(m).zip(&spread) {
+                *chunk.get_mut(k).ok_or(Error::Overflow)? = v;
             }
         }
         Ok(())
     }
+}
+
+/// Merges pairs of factors 2 into radix-4 stages (fewer passes, cheaper butterflies).
+fn radices(primes: Vec<usize>) -> Vec<usize> {
+    let twos = primes.iter().filter(|&&p| p == 2).count();
+    let fours = twos.checked_div(2).unwrap_or(0);
+    let leftover_two = twos.checked_rem(2).unwrap_or(0);
+    let mut out = vec![4; fours];
+    out.extend(core::iter::repeat_n(2, leftover_two));
+    out.extend(primes.into_iter().filter(|&p| p != 2));
+    out
 }
 
 /// Prime factors of `n` in ascending order.
@@ -279,6 +317,13 @@ mod tests {
                 actual: 2
             }
         );
+    }
+
+    #[test]
+    fn radix_grouping_merges_pairs_of_twos() {
+        assert_eq!(radices(vec![2, 2, 2, 3, 3, 5]), vec![4, 2, 3, 3, 5]);
+        assert_eq!(radices(vec![2, 2, 2, 2]), vec![4, 4]);
+        assert_eq!(radices(vec![97]), vec![97]);
     }
 
     #[test]

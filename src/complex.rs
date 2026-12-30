@@ -15,6 +15,27 @@ impl<T: Float> Complex<T> {
     pub const fn new(re: T, im: T) -> Self {
         Self { re, im }
     }
+
+    /// Multiplies both components by the real scalar `k`.
+    #[must_use]
+    #[expect(clippy::arithmetic_side_effects, reason = "float math cannot overflow")]
+    pub fn scale(self, k: T) -> Self {
+        Self::new(self.re * k, self.im * k)
+    }
+
+    /// Multiplies by `i` (a quarter turn, no multiplications).
+    #[must_use]
+    #[expect(clippy::arithmetic_side_effects, reason = "float math cannot overflow")]
+    pub fn times_i(self) -> Self {
+        Self::new(-self.im, self.re)
+    }
+
+    /// Multiplies by `-i`.
+    #[must_use]
+    #[expect(clippy::arithmetic_side_effects, reason = "float math cannot overflow")]
+    pub fn times_neg_i(self) -> Self {
+        Self::new(self.im, -self.re)
+    }
 }
 
 impl<T: Float> Add for Complex<T> {
