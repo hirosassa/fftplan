@@ -84,10 +84,7 @@ pub(crate) fn candidates(n: usize) -> Result<Vec<Strategy>, Error> {
         }
         out.push(Strategy::Bluestein);
     }
-    if out.is_empty() {
-        // n == 1: the empty radix list is the identity transform.
-        out.push(Strategy::CooleyTukey(Vec::new()));
-    }
+    // For n == 1 `orderings(&[])` already yields the single empty radix list (the identity).
     Ok(out)
 }
 

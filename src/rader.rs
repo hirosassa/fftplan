@@ -135,7 +135,7 @@ fn primitive_root(p: usize) -> Result<usize, Error> {
 }
 
 #[cfg(test)]
-#[expect(clippy::unwrap_used, reason = "test code")]
+#[expect(clippy::unwrap_used, clippy::indexing_slicing, reason = "test code")]
 mod tests {
     use super::*;
 
@@ -146,6 +146,27 @@ mod tests {
         assert_eq!(primitive_root(7).unwrap(), 3);
         assert_eq!(primitive_root(11).unwrap(), 2);
         assert_eq!(primitive_root(13).unwrap(), 2);
+    }
+
+    #[test]
+    fn a_modulus_without_a_primitive_root_is_reported() {
+        // p = 2 has an empty candidate range; there is no generator to return.
+        assert_eq!(primitive_root(2).unwrap_err(), Error::InvalidLength);
+    }
+
+    #[test]
+    fn the_primitive_root_generates_every_nonzero_residue() {
+        for p in [3_usize, 5, 7, 11, 13, 17, 97, 257] {
+            let g = primitive_root(p).unwrap();
+            let mut seen = vec![false; p];
+            let mut acc = 1_usize;
+            for _ in 0..p - 1 {
+                assert!(!seen[acc], "p={p} g={g} repeats {acc}");
+                seen[acc] = true;
+                acc = acc * g % p;
+            }
+            assert_eq!(acc, 1, "p={p} g={g} must have order p-1");
+        }
     }
 
     #[test]

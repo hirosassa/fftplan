@@ -89,3 +89,25 @@ impl<T: Float> Bluestein<T> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "test code")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_zero_length_is_rejected() {
+        assert_eq!(
+            Bluestein::<f64>::new(0, Direction::Forward).unwrap_err(),
+            Error::InvalidLength
+        );
+    }
+
+    #[test]
+    fn length_one_is_the_identity() {
+        let plan = Bluestein::<f64>::new(1, Direction::Forward).unwrap();
+        let mut out = [Complex::ZERO];
+        plan.execute(&[Complex::new(2.0, -3.0)], &mut out).unwrap();
+        assert_eq!(out, [Complex::new(2.0, -3.0)]);
+    }
+}

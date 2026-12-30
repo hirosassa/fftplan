@@ -29,3 +29,41 @@ pub(crate) fn twiddle<T: Float>(k: usize, n: usize, dir: Direction) -> Result<Co
     let (sin, cos) = (exponent_sign * core::f64::consts::TAU * k / n).sin_cos();
     Ok(Complex::new(T::from_f64(cos), T::from_f64(sin)))
 }
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "test code")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exponent_is_reduced_modulo_n_and_signed_by_direction() {
+        // exp(-2*pi*i * 1/4) = -i, and k = 5 is the same point as k = 1 modulo 4.
+        let w = twiddle::<f64>(5, 4, Direction::Forward).unwrap();
+        assert!(w.re.abs() < 1e-15 && (w.im + 1.0).abs() < 1e-15, "{w:?}");
+        let w = twiddle::<f64>(1, 4, Direction::Backward).unwrap();
+        assert!(w.re.abs() < 1e-15 && (w.im - 1.0).abs() < 1e-15, "{w:?}");
+    }
+
+    #[test]
+    fn a_zero_length_is_rejected_rather_than_dividing_by_zero() {
+        assert_eq!(
+            twiddle::<f64>(3, 0, Direction::Forward).unwrap_err(),
+            Error::InvalidLength
+        );
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn sizes_beyond_u32_are_rejected_instead_of_rounded() {
+        let too_big = usize::try_from(u64::from(u32::MAX) + 1).unwrap();
+        assert_eq!(usize_to_f64(too_big).unwrap_err(), Error::Overflow);
+        assert_eq!(
+            usize_to_f64(usize::try_from(u32::MAX).unwrap()).unwrap(),
+            f64::from(u32::MAX)
+        );
+        assert_eq!(
+            twiddle::<f64>(1, too_big, Direction::Forward).unwrap_err(),
+            Error::Overflow
+        );
+    }
+}
