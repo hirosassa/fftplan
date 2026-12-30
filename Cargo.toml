@@ -20,6 +20,10 @@ harness = false
 name = "reflect"
 harness = false
 
+[[bench]]
+name = "kernel16"
+harness = false
+
 # Production suppression allowlist (see rust-hardening skill). `#[expect(.., reason = ..)]`
 # at the narrowest scope, only for:
 #   arithmetic_side_effects : f32/f64 float math (integer math must use checked_*)
