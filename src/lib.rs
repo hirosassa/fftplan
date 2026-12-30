@@ -12,7 +12,8 @@ mod planner;
 mod r2r;
 mod rader;
 mod real;
-pub mod reference;
+#[cfg(test)]
+mod reference;
 mod strategy;
 mod twiddle;
 

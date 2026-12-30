@@ -6,6 +6,7 @@ use core::str::FromStr;
 
 use crate::Error;
 use crate::ct::{factorize, radices};
+use crate::twiddle::usize_to_f64;
 
 /// Primes above this make Rader/Bluestein candidates worth considering; below
 /// it the direct butterfly is always competitive.
@@ -62,7 +63,7 @@ impl FromStr for Strategy {
     }
 }
 
-/// Candidate strategies for length `n`, cheapest-looking first is *not* implied.
+/// Every strategy worth considering for length `n`, in no particular order.
 pub(crate) fn candidates(n: usize) -> Result<Vec<Strategy>, Error> {
     let primes = factorize(n)?;
     let grouped = radices(primes.clone());
@@ -115,10 +116,6 @@ fn orderings(items: &[usize]) -> Vec<Vec<usize>> {
     out
 }
 
-fn to_f64(n: usize) -> Result<f64, Error> {
-    Ok(f64::from(u32::try_from(n).map_err(|_| Error::Overflow)?))
-}
-
 /// Approximate flop count of one `p`-point butterfly.
 fn butterfly_cost(p: usize) -> Result<f64, Error> {
     Ok(match p {
@@ -127,7 +124,7 @@ fn butterfly_cost(p: usize) -> Result<f64, Error> {
         4 => 16.0,
         5 => 34.0,
         _ => {
-            let p = to_f64(p)?;
+            let p = usize_to_f64(p)?;
             8.0 * p * p
         }
     })
@@ -140,12 +137,12 @@ fn butterfly_cost(p: usize) -> Result<f64, Error> {
 /// [`Error::Overflow`] if `n` is too large for the model, or
 /// [`Error::InvalidStrategy`] if the strategy does not apply to `n`.
 pub(crate) fn cost(n: usize, strategy: &Strategy) -> Result<f64, Error> {
-    let nf = to_f64(n)?;
+    let nf = usize_to_f64(n)?;
     match strategy {
         Strategy::CooleyTukey(stages) => {
             let mut total = 0.0;
             for &r in stages {
-                let rf = to_f64(r)?;
+                let rf = usize_to_f64(r)?;
                 // n/r butterflies, each preceded by (r-1) twiddle multiplies and a gather.
                 total += nf / rf * (butterfly_cost(r)? + 6.0 * (rf - 1.0)) + 2.0 * nf;
             }
@@ -153,7 +150,7 @@ pub(crate) fn cost(n: usize, strategy: &Strategy) -> Result<f64, Error> {
         }
         Strategy::Rader => {
             let len = n.checked_sub(1).ok_or(Error::InvalidStrategy)?;
-            Ok(2.0 * best_cost(len)? + 6.0 * to_f64(len)? + 4.0 * nf)
+            Ok(2.0 * best_cost(len)? + 6.0 * usize_to_f64(len)? + 4.0 * nf)
         }
         Strategy::Bluestein => {
             let m = n
@@ -161,7 +158,7 @@ pub(crate) fn cost(n: usize, strategy: &Strategy) -> Result<f64, Error> {
                 .and_then(|v| v.checked_sub(1))
                 .and_then(usize::checked_next_power_of_two)
                 .ok_or(Error::Overflow)?;
-            Ok(2.0 * best_cost(m)? + 6.0 * to_f64(m)? + 12.0 * nf)
+            Ok(2.0 * best_cost(m)? + 6.0 * usize_to_f64(m)? + 12.0 * nf)
         }
     }
 }
@@ -171,7 +168,7 @@ pub(crate) fn best_cost(n: usize) -> Result<f64, Error> {
     let mut best: Option<f64> = None;
     for candidate in candidates(n)? {
         let c = cost(n, &candidate)?;
-        best = Some(best.map_or(c, |b| if c < b { c } else { b }));
+        best = Some(best.map_or(c, |b| c.min(b)));
     }
     best.ok_or(Error::InvalidStrategy)
 }

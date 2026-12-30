@@ -1,7 +1,7 @@
 //! Rader's algorithm: a prime-length DFT as a cyclic convolution of length `p - 1`.
 
 use crate::ct::factorize;
-use crate::twiddle::twiddle;
+use crate::twiddle::{twiddle, usize_to_f64};
 use crate::{Complex, Direction, Error, Float, Plan};
 
 #[derive(Debug, Clone)]
@@ -48,8 +48,7 @@ impl<T: Float> Rader<T> {
         let backward = Box::new(Plan::new(len, Direction::Backward)?);
         let mut kernel_spectrum = vec![Complex::ZERO; len];
         forward.execute(&kernel, &mut kernel_spectrum)?;
-        let inv_len =
-            T::from_f64(1.0 / f64::from(u32::try_from(len).map_err(|_| Error::Overflow)?));
+        let inv_len = T::from_f64(1.0 / usize_to_f64(len)?);
         for v in &mut kernel_spectrum {
             *v = v.scale(inv_len);
         }

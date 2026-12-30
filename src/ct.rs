@@ -270,8 +270,8 @@ impl<T: Float> CooleyTukey<T> {
 /// Merges pairs of factors 2 into radix-4 stages (fewer passes, cheaper butterflies).
 pub(crate) fn radices(primes: Vec<usize>) -> Vec<usize> {
     let twos = primes.iter().filter(|&&p| p == 2).count();
-    let fours = twos.checked_div(2).unwrap_or(0);
-    let leftover_two = twos.checked_rem(2).unwrap_or(0);
+    let fours = twos / 2;
+    let leftover_two = twos % 2;
     let mut out = vec![4; fours];
     out.extend(core::iter::repeat_n(2, leftover_two));
     out.extend(primes.into_iter().filter(|&p| p != 2));

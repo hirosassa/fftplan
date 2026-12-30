@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use crate::strategy::{Strategy, candidates};
+use crate::twiddle::usize_to_f64;
 use crate::{Complex, Direction, Error, Float, Plan};
 
 /// How much effort planning spends choosing a strategy.
@@ -122,12 +123,12 @@ impl Planner {
 
 /// Builds and times every candidate, returning the fastest plan.
 fn measure<T: Float>(n: usize, dir: Direction) -> Result<Plan<T>, Error> {
-    let input: Vec<Complex<T>> = (0..n)
+    let input = (0..n)
         .map(|i| {
-            let t = f64::from(u32::try_from(i).unwrap_or(0));
-            Complex::new(T::from_f64(t.sin()), T::from_f64(t.cos()))
+            let t = usize_to_f64(i)?;
+            Ok(Complex::new(T::from_f64(t.sin()), T::from_f64(t.cos())))
         })
-        .collect();
+        .collect::<Result<Vec<Complex<T>>, Error>>()?;
     let mut output = vec![Complex::ZERO; n];
     let mut best: Option<(Duration, Plan<T>)> = None;
     let mut last_error = Error::InvalidStrategy;

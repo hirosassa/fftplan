@@ -1,7 +1,7 @@
 //! Bluestein's chirp-z algorithm: a length-`n` DFT as a convolution evaluated
 //! with power-of-two FFTs, so any `n` (notably large primes) costs `O(n log n)`.
 
-use crate::twiddle::twiddle;
+use crate::twiddle::{twiddle, usize_to_f64};
 use crate::{Complex, Direction, Error, Float, Plan};
 
 #[derive(Debug, Clone)]
@@ -49,7 +49,7 @@ impl<T: Float> Bluestein<T> {
         }
         let mut kernel_spectrum = vec![Complex::ZERO; m];
         forward.execute(&kernel, &mut kernel_spectrum)?;
-        let inv_m = T::from_f64(1.0 / f64::from(u32::try_from(m).map_err(|_| Error::Overflow)?));
+        let inv_m = T::from_f64(1.0 / usize_to_f64(m)?);
         for v in &mut kernel_spectrum {
             *v = v.scale(inv_m);
         }

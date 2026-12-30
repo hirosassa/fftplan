@@ -5,6 +5,7 @@
 //! untangled afterwards, halving the work. Odd `n` falls back to a full
 //! complex transform.
 
+use crate::error::check_len;
 use crate::twiddle::twiddle;
 use crate::{Complex, Direction, Error, Float, Plan};
 
@@ -13,14 +14,6 @@ fn half_len(n: usize) -> Result<usize, Error> {
     n.checked_div(2)
         .and_then(|h| h.checked_add(1))
         .ok_or(Error::Overflow)
-}
-
-fn check_len(expected: usize, actual: usize) -> Result<(), Error> {
-    if expected == actual {
-        Ok(())
-    } else {
-        Err(Error::LengthMismatch { expected, actual })
-    }
 }
 
 /// `exp(-2πi k/n)` for `k` in `0..=n/2`.

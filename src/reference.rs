@@ -13,7 +13,10 @@ use crate::{Complex, Direction, Error, Float};
     clippy::arithmetic_side_effects,
     reason = "complex float math cannot overflow"
 )]
-pub fn dft<T: Float>(input: &[Complex<T>], dir: Direction) -> Result<Vec<Complex<T>>, Error> {
+pub(crate) fn dft<T: Float>(
+    input: &[Complex<T>],
+    dir: Direction,
+) -> Result<Vec<Complex<T>>, Error> {
     let n = input.len();
     if n == 0 {
         return Err(Error::InvalidLength);

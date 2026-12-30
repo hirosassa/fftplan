@@ -4,6 +4,7 @@
 //! All four reduce to a length-`n` complex FFT of a reordered signal (Makhoul's
 //! algorithm); the DSTs reuse the DCTs through sign/reversal identities.
 
+use crate::error::check_len;
 use crate::twiddle::twiddle;
 use crate::{Complex, Direction, Error, Float, Plan};
 
@@ -76,14 +77,8 @@ impl<T: Float> R2rPlan<T> {
     /// [`Error::LengthMismatch`] if either buffer differs from the planned length.
     #[expect(clippy::arithmetic_side_effects, reason = "float math cannot overflow")]
     pub fn execute(&self, input: &[T], output: &mut [T]) -> Result<(), Error> {
-        for len in [input.len(), output.len()] {
-            if len != self.n {
-                return Err(Error::LengthMismatch {
-                    expected: self.n,
-                    actual: len,
-                });
-            }
-        }
+        check_len(self.n, input.len())?;
+        check_len(self.n, output.len())?;
         let x: Vec<Complex<T>> = input.iter().map(|&r| Complex::new(r, T::ZERO)).collect();
         let y = match self.kind {
             R2rKind::Redft10 => self.dct2(&x)?,

@@ -2,6 +2,7 @@
 
 use crate::bluestein::Bluestein;
 use crate::ct::{CooleyTukey, factorize};
+use crate::error::check_len;
 use crate::rader::Rader;
 use crate::strategy::{self, Strategy};
 use crate::{Complex, Direction, Error, Float};
@@ -94,14 +95,8 @@ impl<T: Float> Plan<T> {
     ///
     /// [`Error::LengthMismatch`] if either buffer differs from the planned length.
     pub fn execute(&self, input: &[Complex<T>], output: &mut [Complex<T>]) -> Result<(), Error> {
-        for len in [input.len(), output.len()] {
-            if len != self.n {
-                return Err(Error::LengthMismatch {
-                    expected: self.n,
-                    actual: len,
-                });
-            }
-        }
+        check_len(self.n, input.len())?;
+        check_len(self.n, output.len())?;
         match &self.kernel {
             Kernel::CooleyTukey(k) => k.execute(input, output),
             Kernel::Rader(k) => k.execute(input, output),

@@ -1,5 +1,6 @@
 //! Strided/batched ("guru"-style) and multi-dimensional complex transforms.
 
+use crate::error::check_len;
 use crate::{Complex, Direction, Error, Float, Plan};
 
 fn line_index(i: usize, base: usize, stride: usize) -> Result<usize, Error> {
@@ -184,18 +185,8 @@ impl<T: Float> PlanNd<T> {
     ///
     /// [`Error::LengthMismatch`] if either buffer differs from the element count.
     pub fn execute(&self, input: &[Complex<T>], output: &mut [Complex<T>]) -> Result<(), Error> {
-        if input.len() != self.total {
-            return Err(Error::LengthMismatch {
-                expected: self.total,
-                actual: input.len(),
-            });
-        }
-        if output.len() != self.total {
-            return Err(Error::LengthMismatch {
-                expected: self.total,
-                actual: output.len(),
-            });
-        }
+        self.check_len(input.len())?;
+        self.check_len(output.len())?;
         output.copy_from_slice(input);
         self.execute_inplace(output)
     }
@@ -298,14 +289,7 @@ impl<T: Float> PlanNd<T> {
     }
 
     fn check_len(&self, actual: usize) -> Result<(), Error> {
-        if actual == self.total {
-            Ok(())
-        } else {
-            Err(Error::LengthMismatch {
-                expected: self.total,
-                actual,
-            })
-        }
+        check_len(self.total, actual)
     }
 
     fn geometry(&self, axis: usize) -> Result<AxisGeometry, Error> {
