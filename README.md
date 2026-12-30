@@ -1,5 +1,11 @@
 # fftplan
 
+[![Crates.io](https://img.shields.io/crates/v/fftplan.svg)](https://crates.io/crates/fftplan)
+[![Documentation](https://docs.rs/fftplan/badge.svg)](https://docs.rs/fftplan)
+[![build](https://github.com/hirosassa/fftplan/actions/workflows/test.yaml/badge.svg?branch=main)](https://github.com/hirosassa/fftplan/actions/workflows/test.yaml)
+[![codecov](https://codecov.io/gh/hirosassa/fftplan/branch/main/graph/badge.svg)](https://codecov.io/gh/hirosassa/fftplan)
+[![License: MIT](https://img.shields.io/crates/l/fftplan.svg)](LICENSE)
+
 A pure Rust FFT library with an FFTW-style **planner**: plan once for a length, then execute
 many times. No C library, no bindings, and no `unsafe` in this crate.
 
