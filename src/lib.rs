@@ -8,6 +8,7 @@ mod error;
 mod float;
 mod plan;
 mod rader;
+mod real;
 pub mod reference;
 mod twiddle;
 
@@ -15,4 +16,5 @@ pub use complex::Complex;
 pub use error::Error;
 pub use float::Float;
 pub use plan::Plan;
+pub use real::{C2rPlan, R2cPlan};
 pub use twiddle::Direction;
