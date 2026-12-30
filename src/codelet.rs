@@ -9,6 +9,7 @@ type C<T> = Complex<T>;
 
 /// Multiplies by `exp(∓iπ/2)` (`-i` forward, `+i` backward): one step of the 4th
 /// root of unity, which is also the odd-part rotation of the radix-3/5 kernels.
+#[inline]
 fn quarter_turn<T: Float>(z: C<T>, dir: Direction) -> C<T> {
     match dir {
         Direction::Forward => z.times_neg_i(),
@@ -34,6 +35,7 @@ pub(crate) fn dft3<T: Float>([a, b, c]: [C<T>; 3], dir: Direction) -> [C<T>; 3] 
     clippy::arithmetic_side_effects,
     reason = "complex float math cannot overflow"
 )]
+#[inline]
 pub(crate) fn dft4<T: Float>([a, b, c, d]: [C<T>; 4], dir: Direction) -> [C<T>; 4] {
     let (s0, s1) = (a + c, a - c);
     let (t0, t1) = (b + d, quarter_turn(b - d, dir));
