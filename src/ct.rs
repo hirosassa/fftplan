@@ -9,7 +9,6 @@
 
 use core::array;
 use core::mem;
-use core::slice;
 
 use crate::codelet;
 use crate::twiddle::twiddle;
@@ -241,16 +240,24 @@ impl<T: Float> CooleyTukey<T> {
     where
         [C<T>; Q]: OddCodelet,
     {
-        let mut blocks = dst.chunks_exact_mut(stage.l);
-        let mut outputs: [slice::IterMut<'_, C<T>>; Q] =
-            array::from_fn(|_| blocks.next().unwrap_or_default().iter_mut());
-        for (chunk, tw) in src.chunks_exact(Q).zip(stage.tw.chunks_exact(Q)) {
+        // Output blocks are re-sliced to exactly `l` elements and `k` comes from `0..l`, so the
+        // compiler can prove every `get_mut(k)` in range and drop the checks.
+        let l = stage.l;
+        let mut blocks = dst.chunks_exact_mut(l);
+        let mut cols: [&mut [C<T>]; Q] = array::from_fn(|_| {
+            blocks
+                .next()
+                .and_then(|b| b.get_mut(..l))
+                .unwrap_or_default()
+        });
+        let inputs = src.chunks_exact(Q).zip(stage.tw.chunks_exact(Q));
+        for (k, (chunk, tw)) in (0..l).zip(inputs) {
             let mut x: [C<T>; Q] = chunk.try_into().map_err(|_| Error::Overflow)?;
             for (v, &w) in x.iter_mut().zip(tw).skip(1) {
                 *v = *v * w;
             }
-            for (out, v) in outputs.iter_mut().zip(x.dft(self.dir)) {
-                *out.next().ok_or(Error::Overflow)? = v;
+            for (col, v) in cols.iter_mut().zip(x.dft(self.dir)) {
+                *col.get_mut(k).ok_or(Error::Overflow)? = v;
             }
         }
         Ok(())
@@ -376,22 +383,20 @@ impl<T: Float> CooleyTukey<T> {
             return Ok(());
         }
         if matches!(Q, 7 | 11 | 13) {
-            // One cursor per row: advancing a slice iterator needs no index arithmetic.
-            let mut readers: [slice::Iter<'_, C<T>>; Q] = ins.map(<[C<T>]>::iter);
-            let mut writers: [slice::IterMut<'_, C<T>>; Q] =
-                outs.each_mut().map(|row| row.iter_mut());
+            // Re-slicing every row to exactly `g` elements lets the compiler prove `c < len`
+            // below, so the `get` calls compile to plain loads and stores.
+            let rows: [&[C<T>]; Q] = ins.map(|row| row.get(..g).unwrap_or_default());
+            let mut cols: [&mut [C<T>]; Q] = outs
+                .each_mut()
+                .map(|row| row.get_mut(..g).unwrap_or_default());
             let mut x = [C::ZERO; Q];
-            for _ in 0..g {
-                for ((slot, reader), (u, &w)) in x
-                    .iter_mut()
-                    .zip(readers.iter_mut())
-                    .zip(tw.iter().enumerate())
-                {
-                    let v = *reader.next().ok_or(Error::Overflow)?;
+            for c in 0..g {
+                for ((slot, row), (u, &w)) in x.iter_mut().zip(rows).zip(tw.iter().enumerate()) {
+                    let v = *row.get(c).ok_or(Error::Overflow)?;
                     *slot = if u == 0 { v } else { v * w };
                 }
-                for (writer, v) in writers.iter_mut().zip(x.dft(dir)) {
-                    *writer.next().ok_or(Error::Overflow)? = v;
+                for (col, v) in cols.iter_mut().zip(x.dft(dir)) {
+                    *col.get_mut(c).ok_or(Error::Overflow)? = v;
                 }
             }
             return Ok(());
