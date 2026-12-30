@@ -23,6 +23,12 @@ impl<T: Float> Complex<T> {
         Self::new(self.re * k, self.im * k)
     }
 
+    /// `self * k + acc` with one fused multiply-add per component.
+    #[must_use]
+    pub fn scale_add(self, k: T, acc: Self) -> Self {
+        Self::new(self.re.mul_add(k, acc.re), self.im.mul_add(k, acc.im))
+    }
+
     /// Complex conjugate.
     #[must_use]
     #[expect(clippy::arithmetic_side_effects, reason = "float math cannot overflow")]

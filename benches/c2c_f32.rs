@@ -13,7 +13,7 @@ use rfftw::{Complex, Direction, Plan};
 use rustfft::{FftPlanner, num_complex::Complex32};
 use std::hint::black_box;
 
-const SIZES: [usize; 8] = [64, 256, 1024, 4096, 65536, 360, 1000, 1009];
+const SIZES: [usize; 11] = [64, 256, 1024, 4096, 65536, 360, 1000, 1009, 143, 1001, 2197];
 
 fn bench_c2c(c: &mut Criterion) {
     let mut group = c.benchmark_group("c2c_f32");

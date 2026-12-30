@@ -20,6 +20,10 @@ name = "c2c_f32"
 harness = false
 
 [[bench]]
+name = "odd_radix"
+harness = false
+
+[[bench]]
 name = "reflect"
 harness = false
 

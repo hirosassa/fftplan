@@ -154,7 +154,8 @@ mod tests {
         };
         assert_eq!(strategy(360), Strategy::CooleyTukey(vec![4, 2, 3, 3, 5]));
         assert_eq!(strategy(7), Strategy::CooleyTukey(vec![7]));
-        assert_eq!(strategy(13), Strategy::Rader);
+        assert_eq!(strategy(13), Strategy::CooleyTukey(vec![13]));
+        assert_eq!(strategy(17), Strategy::Rader);
         assert_eq!(strategy(10_007), Strategy::Bluestein);
     }
 
@@ -181,7 +182,7 @@ mod tests {
 
     #[test]
     fn every_candidate_strategy_computes_the_same_transform() {
-        for n in [1, 12, 30, 64, 97, 210] {
+        for n in [1, 11, 12, 13, 30, 64, 97, 143, 210, 1001] {
             for strategy in crate::strategy::candidates(n).unwrap() {
                 let plan = Plan::with_strategy(n, Direction::Forward, &strategy).unwrap();
                 check(&plan, n, Direction::Forward, 1e-7);

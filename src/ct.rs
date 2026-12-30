@@ -9,6 +9,7 @@
 
 use core::array;
 use core::mem;
+use core::slice;
 
 use crate::codelet;
 use crate::twiddle::twiddle;
@@ -116,12 +117,22 @@ impl<T: Float> CooleyTukey<T> {
                 Direction::Backward => Self::run_single_column::<false>(stage, src, dst),
             };
         }
+        if stage.g == 1 {
+            match stage.q {
+                7 => return self.run_single_column_odd::<7>(stage, src, dst),
+                11 => return self.run_single_column_odd::<11>(stage, src, dst),
+                13 => return self.run_single_column_odd::<13>(stage, src, dst),
+                _ => {}
+            }
+        }
         match stage.q {
             2 => self.run_rows::<2>(stage, src, dst),
             3 => self.run_rows::<3>(stage, src, dst),
             4 => self.run_rows::<4>(stage, src, dst),
             5 => self.run_rows::<5>(stage, src, dst),
             7 => self.run_rows::<7>(stage, src, dst),
+            11 => self.run_rows::<11>(stage, src, dst),
+            13 => self.run_rows::<13>(stage, src, dst),
             _ => Self::run_generic(stage, src, dst),
         }
     }
@@ -212,6 +223,32 @@ impl<T: Float> CooleyTukey<T> {
                 }
             }
             _ => return Err(Error::InvalidStrategy),
+        }
+        Ok(())
+    }
+
+    /// `g == 1` stage for the 7/11/13-point codelets (outputs tracked by one iterator per block).
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "complex float math cannot overflow"
+    )]
+    fn run_single_column_odd<const Q: usize>(
+        &self,
+        stage: &Stage<T>,
+        src: &[C<T>],
+        dst: &mut [C<T>],
+    ) -> Result<(), Error> {
+        let mut blocks = dst.chunks_exact_mut(stage.l);
+        let mut outputs: [slice::IterMut<'_, C<T>>; Q] =
+            array::from_fn(|_| blocks.next().unwrap_or_default().iter_mut());
+        for (chunk, tw) in src.chunks_exact(Q).zip(stage.tw.chunks_exact(Q)) {
+            let mut x: [C<T>; Q] = chunk.try_into().map_err(|_| Error::Overflow)?;
+            for (v, &w) in x.iter_mut().zip(tw).skip(1) {
+                *v = *v * w;
+            }
+            for (out, v) in outputs.iter_mut().zip(odd_prime_dft(x, self.dir)?) {
+                *out.next().ok_or(Error::Overflow)? = v;
+            }
         }
         Ok(())
     }
@@ -326,16 +363,23 @@ impl<T: Float> CooleyTukey<T> {
             }
             return Ok(());
         }
-        if Q == 7 {
+        if matches!(Q, 7 | 11 | 13) {
+            // One cursor per row: advancing a slice iterator needs no index arithmetic.
+            let mut readers: [slice::Iter<'_, C<T>>; Q] = ins.map(<[C<T>]>::iter);
+            let mut writers: [slice::IterMut<'_, C<T>>; Q] =
+                outs.each_mut().map(|row| row.iter_mut());
             let mut x = [C::ZERO; Q];
-            for c in 0..g {
-                for (u, ((slot, row), &w)) in x.iter_mut().zip(ins).zip(tw).enumerate() {
-                    let v = *row.get(c).ok_or(Error::Overflow)?;
+            for _ in 0..g {
+                for ((slot, reader), (u, &w)) in x
+                    .iter_mut()
+                    .zip(readers.iter_mut())
+                    .zip(tw.iter().enumerate())
+                {
+                    let v = *reader.next().ok_or(Error::Overflow)?;
                     *slot = if u == 0 { v } else { v * w };
                 }
-                let arr = <[C<T>; 7]>::try_from(x.as_slice()).map_err(|_| Error::Overflow)?;
-                for (row, v) in outs.iter_mut().zip(codelet::dft7(arr, dir)) {
-                    *row.get_mut(c).ok_or(Error::Overflow)? = v;
+                for (writer, v) in writers.iter_mut().zip(odd_prime_dft(x, dir)?) {
+                    *writer.next().ok_or(Error::Overflow)? = v;
                 }
             }
             return Ok(());
@@ -415,6 +459,35 @@ fn radix4_pass<T: Float>(
     {
         let [r0, r1, r2, r3] = codelet::dft4([*a, *b * w1, *c * w2, *d * w3], dir);
         (*y0, *y1, *y2, *y3) = (r0, r1, r2, r3);
+    }
+}
+
+/// Dispatches to the 7-, 11- or 13-point codelet for `Q` in `{7, 11, 13}`, without allocating.
+fn odd_prime_dft<T: Float, const Q: usize>(
+    x: [C<T>; Q],
+    dir: Direction,
+) -> Result<[C<T>; Q], Error> {
+    fn put<T: Float, const N: usize, const Q: usize>(out: &mut [C<T>; Q], r: [C<T>; N]) -> bool {
+        if N != Q {
+            return false;
+        }
+        for (o, v) in out.iter_mut().zip(r) {
+            *o = v;
+        }
+        true
+    }
+    let mut out = x;
+    let slice = x.as_slice();
+    let done = match Q {
+        7 => <[C<T>; 7]>::try_from(slice).is_ok_and(|v| put(&mut out, codelet::dft7(v, dir))),
+        11 => <[C<T>; 11]>::try_from(slice).is_ok_and(|v| put(&mut out, codelet::dft11(v, dir))),
+        13 => <[C<T>; 13]>::try_from(slice).is_ok_and(|v| put(&mut out, codelet::dft13(v, dir))),
+        _ => false,
+    };
+    if done {
+        Ok(out)
+    } else {
+        Err(Error::InvalidStrategy)
     }
 }
 
