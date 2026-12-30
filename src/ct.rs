@@ -150,7 +150,7 @@ impl<T: Float> CooleyTukey<T> {
         Ok(())
     }
 
-    /// Applies twiddles and a `Q`-point codelet down `g` columns.
+    /// Applies twiddles and a `Q`-point codelet down `g` columns, for `Q` in `2..=5`.
     #[expect(
         clippy::arithmetic_side_effects,
         reason = "complex float math cannot overflow"
@@ -162,21 +162,68 @@ impl<T: Float> CooleyTukey<T> {
         tw: &[C<T>; Q],
     ) -> Result<(), Error> {
         let g = ins.first().map_or(0, |row| row.len());
-        let mut x = [C::ZERO; Q];
-        let mut y = [C::ZERO; Q];
-        for c in 0..g {
-            for (u, ((slot, row), &w)) in x.iter_mut().zip(ins).zip(tw).enumerate() {
-                let v = *row.get(c).ok_or(Error::Overflow)?;
-                *slot = if u == 0 { v } else { v * w };
-            }
-            if !codelet::apply(&x, &mut y, self.dir) {
-                return Err(Error::InvalidStrategy);
-            }
-            for (row, &v) in outs.iter_mut().zip(&y) {
-                *row.get_mut(c).ok_or(Error::Overflow)? = v;
-            }
+        if ins.iter().any(|r| r.len() != g) || outs.iter().any(|r| r.len() != g) {
+            return Err(Error::Overflow);
         }
-        Ok(())
+        // Radix 2 and 4 dominate power-of-two sizes; zipped iterators let the
+        // compiler drop per-element bounds checks and vectorise.
+        if let ([i0, i1], [o0, o1], [_, w1]) = (ins.as_slice(), outs.as_mut_slice(), tw.as_slice())
+        {
+            for (((a, b), y0), y1) in i0.iter().zip(*i1).zip(o0.iter_mut()).zip(o1.iter_mut()) {
+                let b = *b * *w1;
+                *y0 = *a + b;
+                *y1 = *a - b;
+            }
+            return Ok(());
+        }
+        if let ([i0, i1, i2, i3], [o0, o1, o2, o3], [_, w1, w2, w3]) =
+            (ins.as_slice(), outs.as_mut_slice(), tw.as_slice())
+        {
+            for ((((a, b), (c, d)), (y0, y1)), (y2, y3)) in i0
+                .iter()
+                .zip(*i1)
+                .zip(i2.iter().zip(*i3))
+                .zip(o0.iter_mut().zip(o1.iter_mut()))
+                .zip(o2.iter_mut().zip(o3.iter_mut()))
+            {
+                let [r0, r1, r2, r3] = codelet::dft4([*a, *b * *w1, *c * *w2, *d * *w3], self.dir);
+                (*y0, *y1, *y2, *y3) = (r0, r1, r2, r3);
+            }
+            return Ok(());
+        }
+        if let ([i0, i1, i2], [o0, o1, o2], [_, w1, w2]) =
+            (ins.as_slice(), outs.as_mut_slice(), tw.as_slice())
+        {
+            for (((a, b), c), ((y0, y1), y2)) in i0
+                .iter()
+                .zip(*i1)
+                .zip(*i2)
+                .zip(o0.iter_mut().zip(o1.iter_mut()).zip(o2.iter_mut()))
+            {
+                let [r0, r1, r2] = codelet::dft3([*a, *b * *w1, *c * *w2], self.dir);
+                (*y0, *y1, *y2) = (r0, r1, r2);
+            }
+            return Ok(());
+        }
+        if let ([i0, i1, i2, i3, i4], [o0, o1, o2, o3, o4], [_, w1, w2, w3, w4]) =
+            (ins.as_slice(), outs.as_mut_slice(), tw.as_slice())
+        {
+            for (((((a, b), c), (d, e)), ((y0, y1), y2)), (y3, y4)) in i0
+                .iter()
+                .zip(*i1)
+                .zip(*i2)
+                .zip(i3.iter().zip(*i4))
+                .zip(o0.iter_mut().zip(o1.iter_mut()).zip(o2.iter_mut()))
+                .zip(o3.iter_mut().zip(o4.iter_mut()))
+            {
+                let [r0, r1, r2, r3, r4] =
+                    codelet::dft5([*a, *b * *w1, *c * *w2, *d * *w3, *e * *w4], self.dir);
+                (*y0, *y1, *y2, *y3, *y4) = (r0, r1, r2, r3, r4);
+            }
+            return Ok(());
+        }
+        // `run_rows` is only instantiated for radices that have a kernel above.
+        Err(Error::InvalidStrategy)
     }
 
     /// Direct `O(q²)` butterfly for radices without a codelet.
