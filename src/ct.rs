@@ -292,7 +292,7 @@ impl<T: Float> CooleyTukey<T> {
                 *block = tail;
             }
             let tw: [C<T>; Q] = tw.try_into().map_err(|_| Error::Overflow)?;
-            self.butterfly_rows(&ins, &mut outs, &tw)?;
+            self.butterfly_rows(&ins, &mut outs, &tw, stage.l == 1)?;
         }
         Ok(())
     }
@@ -303,13 +303,22 @@ impl<T: Float> CooleyTukey<T> {
         ins: &[&[C<T>]; Q],
         outs: &mut [&mut [C<T>]; Q],
         tw: &[C<T>; Q],
+        unit: bool,
     ) -> Result<(), Error>
     where
         [C<T>; Q]: OddCodelet,
     {
-        match self.dir {
-            Direction::Forward => Self::butterfly_rows_dir::<Q, true>(ins, outs, tw),
-            Direction::Backward => Self::butterfly_rows_dir::<Q, false>(ins, outs, tw),
+        match (self.dir, unit) {
+            (Direction::Forward, false) => {
+                Self::butterfly_rows_dir::<Q, true, false>(ins, outs, tw)
+            }
+            (Direction::Forward, true) => Self::butterfly_rows_dir::<Q, true, true>(ins, outs, tw),
+            (Direction::Backward, false) => {
+                Self::butterfly_rows_dir::<Q, false, false>(ins, outs, tw)
+            }
+            (Direction::Backward, true) => {
+                Self::butterfly_rows_dir::<Q, false, true>(ins, outs, tw)
+            }
         }
     }
 
@@ -317,7 +326,7 @@ impl<T: Float> CooleyTukey<T> {
         clippy::arithmetic_side_effects,
         reason = "complex float math cannot overflow"
     )]
-    fn butterfly_rows_dir<const Q: usize, const FWD: bool>(
+    fn butterfly_rows_dir<const Q: usize, const FWD: bool, const UNIT: bool>(
         ins: &[&[C<T>]; Q],
         outs: &mut [&mut [C<T>]; Q],
         tw: &[C<T>; Q],
@@ -339,7 +348,7 @@ impl<T: Float> CooleyTukey<T> {
         if let ([i0, i1], [o0, o1], [_, w1]) = (ins.as_slice(), outs.as_mut_slice(), tw.as_slice())
         {
             for (((a, b), y0), y1) in i0.iter().zip(*i1).zip(o0.iter_mut()).zip(o1.iter_mut()) {
-                let b = *b * *w1;
+                let b = twid::<T, UNIT>(*b, *w1);
                 *y0 = *a + b;
                 *y1 = *a - b;
             }
@@ -348,7 +357,7 @@ impl<T: Float> CooleyTukey<T> {
         if let ([i0, i1, i2, i3], [o0, o1, o2, o3], [_, w1, w2, w3]) =
             (ins.as_slice(), outs.as_mut_slice(), tw.as_slice())
         {
-            radix4_pass(i0, i1, i2, i3, o0, o1, o2, o3, [*w1, *w2, *w3], dir);
+            radix4_pass::<T, UNIT>(i0, i1, i2, i3, o0, o1, o2, o3, [*w1, *w2, *w3], dir);
             return Ok(());
         }
         if let ([i0, i1, i2], [o0, o1, o2], [_, w1, w2]) =
@@ -360,7 +369,10 @@ impl<T: Float> CooleyTukey<T> {
                 .zip(*i2)
                 .zip(o0.iter_mut().zip(o1.iter_mut()).zip(o2.iter_mut()))
             {
-                let [r0, r1, r2] = codelet::dft3([*a, *b * *w1, *c * *w2], dir);
+                let [r0, r1, r2] = codelet::dft3(
+                    [*a, twid::<T, UNIT>(*b, *w1), twid::<T, UNIT>(*c, *w2)],
+                    dir,
+                );
                 (*y0, *y1, *y2) = (r0, r1, r2);
             }
             return Ok(());
@@ -376,8 +388,16 @@ impl<T: Float> CooleyTukey<T> {
                 .zip(o0.iter_mut().zip(o1.iter_mut()).zip(o2.iter_mut()))
                 .zip(o3.iter_mut().zip(o4.iter_mut()))
             {
-                let [r0, r1, r2, r3, r4] =
-                    T::dft5([*a, *b * *w1, *c * *w2, *d * *w3, *e * *w4], dir);
+                let [r0, r1, r2, r3, r4] = T::dft5(
+                    [
+                        *a,
+                        twid::<T, UNIT>(*b, *w1),
+                        twid::<T, UNIT>(*c, *w2),
+                        twid::<T, UNIT>(*d, *w3),
+                        twid::<T, UNIT>(*e, *w4),
+                    ],
+                    dir,
+                );
                 (*y0, *y1, *y2, *y3, *y4) = (r0, r1, r2, r3, r4);
             }
             return Ok(());
@@ -393,7 +413,7 @@ impl<T: Float> CooleyTukey<T> {
             for c in 0..g {
                 for ((slot, row), (u, &w)) in x.iter_mut().zip(rows).zip(tw.iter().enumerate()) {
                     let v = *row.get(c).ok_or(Error::Overflow)?;
-                    *slot = if u == 0 { v } else { v * w };
+                    *slot = if u == 0 { v } else { twid::<T, UNIT>(v, w) };
                 }
                 for (col, v) in cols.iter_mut().zip(x.dft(dir)) {
                     *col.get_mut(c).ok_or(Error::Overflow)? = v;
@@ -448,14 +468,10 @@ impl<T: Float> CooleyTukey<T> {
 
 #[inline]
 #[expect(
-    clippy::arithmetic_side_effects,
-    reason = "complex float math cannot overflow"
-)]
-#[expect(
     clippy::too_many_arguments,
     reason = "eight row slices plus twiddles and direction"
 )]
-fn radix4_pass<T: Float>(
+fn radix4_pass<T: Float, const UNIT: bool>(
     i0: &[C<T>],
     i1: &[C<T>],
     i2: &[C<T>],
@@ -474,7 +490,15 @@ fn radix4_pass<T: Float>(
         .zip(o0.iter_mut().zip(o1.iter_mut()))
         .zip(o2.iter_mut().zip(o3.iter_mut()))
     {
-        let [r0, r1, r2, r3] = codelet::dft4([*a, *b * w1, *c * w2, *d * w3], dir);
+        let [r0, r1, r2, r3] = codelet::dft4(
+            [
+                *a,
+                twid::<T, UNIT>(*b, w1),
+                twid::<T, UNIT>(*c, w2),
+                twid::<T, UNIT>(*d, w3),
+            ],
+            dir,
+        );
         (*y0, *y1, *y2, *y3) = (r0, r1, r2, r3);
     }
 }
@@ -530,6 +554,16 @@ impl<T: Float> OddCodelet for [C<T>; 13] {
     fn dft(self, dir: Direction) -> Self {
         T::dft13(self, dir)
     }
+}
+
+/// `v * w`, or `v` unchanged when the stage's twiddles are all the identity (`UNIT`, i.e. `l == 1`).
+#[inline]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "complex float math cannot overflow"
+)]
+fn twid<T: Float, const UNIT: bool>(v: C<T>, w: C<T>) -> C<T> {
+    if UNIT { v } else { v * w }
 }
 
 /// Merges pairs of factors 2 into radix-4 stages (fewer passes, cheaper butterflies).
