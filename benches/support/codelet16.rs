@@ -8,7 +8,7 @@
 //! 124 operations (50 add/sub + 74 FMA). The kernel computes the positive-exponent
 //! DFT; the forward direction swaps real/imaginary parts on the way in and out.
 
-use rfftw::{Complex, Direction};
+use fftplan::{Complex, Direction};
 
 pub fn dft16(x: [Complex<f64>; 16], dir: Direction) -> [Complex<f64>; 16] {
     match dir {

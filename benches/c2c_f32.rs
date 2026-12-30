@@ -9,7 +9,7 @@
 )]
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use rfftw::{Complex, Direction, Plan};
+use fftplan::{Complex, Direction, Plan};
 use rustfft::{FftPlanner, num_complex::Complex32};
 use std::hint::black_box;
 
@@ -23,12 +23,12 @@ fn bench_c2c(c: &mut Criterion) {
             .collect();
         let plan = Plan::<f32>::new(n, Direction::Forward).unwrap();
         let mut out = vec![Complex::ZERO; n];
-        group.bench_with_input(BenchmarkId::new("rfftw", n), &n, |b, _| {
+        group.bench_with_input(BenchmarkId::new("fftplan", n), &n, |b, _| {
             b.iter(|| plan.execute(black_box(&input), &mut out).unwrap());
         });
 
         let mut scratch = vec![Complex::ZERO; plan.scratch_len()];
-        group.bench_with_input(BenchmarkId::new("rfftw_scratch", n), &n, |b, _| {
+        group.bench_with_input(BenchmarkId::new("fftplan_scratch", n), &n, |b, _| {
             b.iter(|| {
                 plan.execute_with_scratch(black_box(&input), &mut out, &mut scratch)
                     .unwrap();

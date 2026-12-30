@@ -18,7 +18,7 @@
 )]
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use rfftw::{Complex, Direction};
+use fftplan::{Complex, Direction};
 use std::hint::black_box;
 
 #[path = "support/codelet16.rs"]

@@ -7,7 +7,7 @@
 )]
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use rfftw::{Complex, Direction, Plan, Strategy};
+use fftplan::{Complex, Direction, Plan, Strategy};
 use std::hint::black_box;
 
 fn bench_odd(c: &mut Criterion) {

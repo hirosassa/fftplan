@@ -22,7 +22,7 @@
 )]
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use rfftw::Complex;
+use fftplan::Complex;
 use std::hint::black_box;
 
 type C = Complex<f64>;

@@ -16,7 +16,7 @@
 )]
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use rfftw::{Complex, Direction, Plan};
+use fftplan::{Complex, Direction, Plan};
 use rustfft::{FftPlanner, num_complex::Complex64};
 use std::hint::black_box;
 
@@ -166,7 +166,7 @@ fn bench_reflect(c: &mut Criterion) {
         });
         let plan = Plan::<f64>::new(n, Direction::Backward).unwrap();
         let mut out = vec![Complex::ZERO; n];
-        group.bench_with_input(BenchmarkId::new("rfftw", n), &n, |b, _| {
+        group.bench_with_input(BenchmarkId::new("fftplan", n), &n, |b, _| {
             b.iter(|| plan.execute(black_box(&input), &mut out).unwrap());
         });
         let fft = FftPlanner::<f64>::new().plan_fft_inverse(n);
