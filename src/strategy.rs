@@ -53,6 +53,10 @@ impl FromStr for Strategy {
             "bluestein" => Ok(Self::Bluestein),
             _ => {
                 let list = s.strip_prefix("ct:").ok_or(Error::InvalidStrategy)?;
+                // `ct:` alone is the empty radix list used for length 1.
+                if list.is_empty() {
+                    return Ok(Self::CooleyTukey(Vec::new()));
+                }
                 let radices = list
                     .split(',')
                     .map(|r| r.parse::<usize>().map_err(|_| Error::InvalidStrategy))
@@ -195,6 +199,7 @@ mod tests {
         for s in [
             Strategy::CooleyTukey(vec![4, 2, 3]),
             Strategy::CooleyTukey(vec![97]),
+            Strategy::CooleyTukey(vec![]),
             Strategy::Rader,
             Strategy::Bluestein,
         ] {
@@ -205,7 +210,7 @@ mod tests {
 
     #[test]
     fn malformed_strategy_text_is_rejected() {
-        for bad in ["", "ct:", "ct:a,b", "fft", "ct:4;2"] {
+        for bad in ["", "ct:a,b", "ct:4,", "fft", "ct:4;2"] {
             assert_eq!(
                 bad.parse::<Strategy>().unwrap_err(),
                 Error::InvalidStrategy,

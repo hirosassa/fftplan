@@ -75,7 +75,9 @@ impl<T: Float> PlanMany<T> {
         howmany: usize,
         dir: Direction,
     ) -> Result<Self, Error> {
-        if stride == 0 || howmany == 0 {
+        // Zero distance would transform the same line repeatedly. Other overlapping
+        // layouts are accepted but unspecified, as in FFTW.
+        if stride == 0 || howmany == 0 || (dist == 0 && howmany > 1) {
             return Err(Error::InvalidLength);
         }
         let last_line = howmany
@@ -240,6 +242,10 @@ impl<T: Float> PlanNd<T> {
             let per_worker = geometry.lines.div_ceil(threads);
             let shared: &[Complex<T>] = data;
             let results = std::thread::scope(|scope| {
+                // Spawn failures are recorded, not propagated early, so every
+                // worker already started is still joined (an unjoined panicking
+                // worker would make `scope` itself panic).
+                let mut spawn_error = None;
                 let mut workers = Vec::new();
                 for worker in 0..threads {
                     let start = worker.checked_mul(per_worker).ok_or(Error::Overflow)?;
@@ -250,30 +256,40 @@ impl<T: Float> PlanNd<T> {
                     if start >= end {
                         break;
                     }
-                    workers.push((
-                        start,
-                        scope.spawn(move || -> Result<Vec<Complex<T>>, Error> {
-                            let mut out = Vec::new();
-                            let mut gathered = vec![Complex::ZERO; geometry.dim];
-                            let mut transformed = vec![Complex::ZERO; geometry.dim];
-                            for line in start..end {
-                                gather_line(
-                                    shared,
-                                    geometry.base(line)?,
-                                    geometry.inner,
-                                    &mut gathered,
-                                )?;
-                                plan.execute(&gathered, &mut transformed)?;
-                                out.extend_from_slice(&transformed);
-                            }
-                            Ok(out)
-                        }),
-                    ));
+                    let job = move || -> Result<Vec<Complex<T>>, Error> {
+                        let mut out = Vec::new();
+                        let mut gathered = vec![Complex::ZERO; geometry.dim];
+                        let mut transformed = vec![Complex::ZERO; geometry.dim];
+                        for line in start..end {
+                            gather_line(
+                                shared,
+                                geometry.base(line)?,
+                                geometry.inner,
+                                &mut gathered,
+                            )?;
+                            plan.execute(&gathered, &mut transformed)?;
+                            out.extend_from_slice(&transformed);
+                        }
+                        Ok(out)
+                    };
+                    if let Ok(handle) = std::thread::Builder::new().spawn_scoped(scope, job) {
+                        workers.push((start, handle));
+                    } else {
+                        spawn_error = Some(Error::WorkerFailed);
+                        break;
+                    }
                 }
-                workers
+                let joined: Vec<_> = workers
                     .into_iter()
-                    .map(|(start, handle)| {
-                        let lines = handle.join().map_err(|_| Error::WorkerFailed)??;
+                    .map(|(start, handle)| (start, handle.join()))
+                    .collect();
+                if let Some(e) = spawn_error {
+                    return Err(e);
+                }
+                joined
+                    .into_iter()
+                    .map(|(start, outcome)| {
+                        let lines = outcome.map_err(|_| Error::WorkerFailed)??;
                         Ok((start, lines))
                     })
                     .collect::<Result<Vec<_>, Error>>()
@@ -527,6 +543,11 @@ mod tests {
             PlanMany::<f64>::new(8, 1, 8, 0, Direction::Forward).unwrap_err(),
             Error::InvalidLength
         );
+        assert_eq!(
+            PlanMany::<f64>::new(4, 1, 0, 2, Direction::Forward).unwrap_err(),
+            Error::InvalidLength
+        );
+        assert!(PlanMany::<f64>::new(4, 1, 0, 1, Direction::Forward).is_ok());
         let plan = PlanMany::<f64>::new(8, 1, 8, 2, Direction::Forward).unwrap();
         assert_eq!(
             plan.execute_inplace(&mut vec![Complex::ZERO; 15])

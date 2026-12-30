@@ -212,6 +212,17 @@ impl<T: Float> C2rPlan<T> {
                         else {
                             return Err(Error::Overflow);
                         };
+                        // Like FFTW, treat the DC and Nyquist bins as purely real.
+                        let xk = if k == 0 {
+                            Complex::new(xk.re, T::ZERO)
+                        } else {
+                            xk
+                        };
+                        let xm = if mirror == h {
+                            Complex::new(xm.re, T::ZERO)
+                        } else {
+                            xm
+                        };
                         let xm = xm.conj();
                         let even = (xk + xm).scale(half_scale);
                         let odd = ((xk - xm) * w.conj()).scale(half_scale);
@@ -281,6 +292,25 @@ mod tests {
                     r * scale
                 );
             }
+        }
+    }
+
+    #[test]
+    fn c2r_ignores_imaginary_parts_of_dc_and_nyquist_for_both_parities() {
+        for n in [4, 5, 8, 9] {
+            let h = n / 2;
+            let mut spec = vec![Complex::ZERO; h + 1];
+            if let Some(dc) = spec.first_mut() {
+                *dc = Complex::new(0.0, 1.0);
+            }
+            if n % 2 == 0 {
+                if let Some(nyquist) = spec.last_mut() {
+                    *nyquist = Complex::new(0.0, 1.0);
+                }
+            }
+            let mut out = vec![1.0_f64; n];
+            C2rPlan::new(n).unwrap().execute(&spec, &mut out).unwrap();
+            assert!(out.iter().all(|v| v.abs() < 1e-12), "n={n}: {out:?}");
         }
     }
 
